@@ -7,6 +7,7 @@ import com.mojang.brigadier.context.CommandContext;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
@@ -134,6 +135,11 @@ public class VanillaWhitelistMod implements ModInitializer {
 				Tracker.onBlockBreak(sp, StatsCollector.dimensionName(sp.level().dimension().identifier()));
 			}
 		});
+
+		// 区块首次生成即「探索」：这是 world_stats 里 chunks_generated 的数据来源。
+		// 已探索区块没有直接 API，此前用已加载数冒充是错的；生成数是只增不减的真实累计。
+		ServerChunkEvents.CHUNK_GENERATE.register((level, chunk) ->
+				Tracker.onChunkGenerated(StatsCollector.dimensionName(level.dimension().identifier())));
 
 		ServerTickEvents.END_SERVER_TICK.register(server -> {
 			if (config == null) return;

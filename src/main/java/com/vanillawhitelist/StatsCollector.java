@@ -111,6 +111,9 @@ public class StatsCollector {
 	public static JsonObject worldStats(MinecraftServer server, VwlConfig config) {
 		JsonObject o = new JsonObject();
 		o.addProperty("type", "world_stats");
+		// 提示网站端：本消息里的累计字段都是「自模组安装起」的单调计数器，
+		// 不是开服以来的历史总量。网站应自行对相邻两次消息做差值累加，不要直接当历史总量展示
+		o.addProperty("counter_scope", "since_mod_install");
 		JsonArray worlds = new JsonArray();
 		for (ServerLevel level : server.getAllLevels()) {
 			Identifier id = level.dimension().identifier();
@@ -118,7 +121,11 @@ public class StatsCollector {
 			JsonObject w = new JsonObject();
 			w.addProperty("name", name);
 			w.addProperty("type", dimensionName(id));
-			// 没有"已探索区块"的直接 API，用当前已加载区块数近似（与 Paper 版一致）
+			// 当前已加载区块数：瞬时值，随在线人数涨落，不是累计探索量
+			w.addProperty("loaded_chunks", level.getChunkSource().getLoadedChunksCount());
+			// 真正的累计探索量：自安装以来生成过的区块数（CHUNK_GENERATE 事件计数）
+			w.addProperty("chunks_generated", Tracker.worldChunksGenerated(name));
+			// 已弃用：名不副实（实为 loaded_chunks 的旧叫法），仅为兼容旧网站保留
 			w.addProperty("explored_chunks", level.getChunkSource().getLoadedChunksCount());
 			w.addProperty("total_blocks_placed", Tracker.worldPlaced(name));
 			w.addProperty("total_blocks_broken", Tracker.worldBroken(name));

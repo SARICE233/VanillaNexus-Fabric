@@ -70,10 +70,24 @@
 
 ## 5. 与 WS 版的消息差异
 
-仅一处语义细化（WS 版 1.0.6 起同样生效）：
+仅两处，均为兼容性说明（WS 版 1.0.6 起同样生效）：
 
 - `player_advancements.advancements` **只包含带 display 的进度**（玩家在成就界面看得到的），
   不含配方解锁型进度（`advancement/recipes/**`，原版 1600+ 进度里约占 92%）。
+- `world_stats` 顶层带 `counter_scope: "since_mod_install"`，且字段语义已诚实化：
+  `loaded_chunks` = 当前已加载区块（瞬时值）；`chunks_generated` = 自安装以来生成过的区块累计（真实探索量）；
+  `explored_chunks` 已弃用（旧实现里它其实是 loaded_chunks，仅为兼容保留）。
+
+### ⚠️ 计数器口径（网站端必读）
+
+`total_blocks_placed` / `total_blocks_broken` / `chunks_generated` / `total_players_joined` /
+`total_advancements` 以及 `player_stats_batch` 里的 `blocks_placed` / `blocks_broken` /
+`achievements_count` / `playtime_seconds`，全部是**自模组安装起**的单调计数器，不是开服以来的历史总量。
+
+**网站端的正确姿势是对计数器做差值累加**：每次取 `本次值 - 上次值` 累加进网站自己的存储；
+检测到数值下降（数据库被删 / 模组重装导致归零）就开新窗口。差值法天然对重复投递幂等
+——这也是不建议网站直接 `+=` 单条事件的原因。注意 `deaths` / `kills` / `distance_walked`
+来自原版统计，是玩家**全历史**值，与上述计数器口径不同，展示时不要混在同一个"历史总量"语境里。
 
 ## 6. 在线判定（网站侧建议）
 

@@ -110,6 +110,11 @@ public class Tracker {
 		add("world_" + dimension + "_blocks_broken", 1L);
 	}
 
+	/** 区块首次生成（CHUNK_GENERATE 事件），按维度累计——这是「探索量」的真实来源 */
+	public static void onChunkGenerated(String dimension) {
+		add("world_" + dimension + "_chunks_generated", 1L);
+	}
+
 	public static void onAdvancement(ServerPlayer p) {
 		long[] s = SESSION.get(p.getUUID());
 		if (s != null) s[2]++;
@@ -147,6 +152,7 @@ public class Tracker {
 	public static long totalAdvancements() { return total("total_advancements"); }
 	public static long worldPlaced(String dim) { return total("world_" + dim + "_blocks_placed"); }
 	public static long worldBroken(String dim) { return total("world_" + dim + "_blocks_broken"); }
+	public static long worldChunksGenerated(String dim) { return total("world_" + dim + "_chunks_generated"); }
 
 	public static String isoTime(String key) {
 		long ms = total(key);
