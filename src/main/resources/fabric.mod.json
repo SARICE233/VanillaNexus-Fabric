@@ -1,0 +1,31 @@
+{
+	"schemaVersion": 1,
+	"id": "vanillawhitelist",
+	"version": "${version}",
+	"name": "VanillaWhitelist",
+	"description": "VanillaWhitelist 服务器白名单管理模组，MC 1.21.11 专用，HTTP 短请求传输",
+	"authors": [
+		"VanillaWhitelist Team"
+	],
+	"contact": {
+		"homepage": "https://github.com/SARICE233/VanillaWhitelist",
+		"sources": "https://github.com/SARICE233/VanillaWhitelist"
+	},
+	"license": "MIT",
+	"icon": "assets/vanillawhitelist/icon.png",
+	"environment": "server",
+	"entrypoints": {
+		"main": [
+			"com.vanillawhitelist.VanillaWhitelistMod"
+		]
+	},
+	"mixins": [
+		"vanillawhitelist.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.19.5",
+		"minecraft": "~${minecraft_version}",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}
