@@ -82,12 +82,15 @@
 
 `total_blocks_placed` / `total_blocks_broken` / `chunks_generated` / `total_players_joined` /
 `total_advancements` 以及 `player_stats_batch` 里的 `blocks_placed` / `blocks_broken` /
-`achievements_count` / `playtime_seconds`，全部是**自模组安装起**的单调计数器，不是开服以来的历史总量。
+`achievements_count`，全部是**自模组安装起**的单调计数器，不是开服以来的历史总量。
 
 **网站端的正确姿势是对计数器做差值累加**：每次取 `本次值 - 上次值` 累加进网站自己的存储；
 检测到数值下降（数据库被删 / 模组重装导致归零）就开新窗口。差值法天然对重复投递幂等
-——这也是不建议网站直接 `+=` 单条事件的原因。注意 `deaths` / `kills` / `distance_walked`
-来自原版统计，是玩家**全历史**值，与上述计数器口径不同，展示时不要混在同一个"历史总量"语境里。
+——这也是不建议网站直接 `+=` 单条事件的原因。
+
+注意 `deaths` / `kills` / `distance_walked` / `playtime_seconds` 来自**原版统计**，是玩家
+**全历史**值（其中 `playtime_seconds` 与 TabInfo 在 Tab 列表显示的在线时长同源一致），
+与上述计数器口径不同，展示时不要混在同一个"历史总量"语境里，也无需差值累加。
 
 ## 6. 在线判定（网站侧建议）
 

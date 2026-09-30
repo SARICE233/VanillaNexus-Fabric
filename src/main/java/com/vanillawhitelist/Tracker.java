@@ -82,14 +82,13 @@ public class Tracker {
 		add("total_joins", 1L);
 	}
 
-	/** @return 本次会话在线秒数 */
+	/** @return 本次会话在线秒数（仅用于 leave 事件；累计在线时长已改读原版 play_time 统计） */
 	public static long onLeave(ServerPlayer p) {
 		UUID id = p.getUUID();
 		Long t = JOIN_TIMES.remove(id);
 		LAST_DIM.remove(id);
 		long secs = t == null ? 0L : (System.currentTimeMillis() - t) / 1000L;
 		long[] s = SESSION.remove(id);
-		add(pkey(id, "playtime"), secs);
 		if (s != null) {
 			add(pkey(id, "blocks_placed"), s[0]);
 			add(pkey(id, "blocks_broken"), s[1]);
@@ -134,17 +133,6 @@ public class Tracker {
 
 	// ---------- 读取 ----------
 
-	/**
-	 * 玩家累计在线时长（秒），**包含当前会话**。
-	 * Paper 版是「已落库累计 + 当前会话」，这里此前只返回已落库的值，
-	 * 导致在线玩家（尤其首次进服的）在线时长恒为 0。
-	 */
-	public static long playtime(UUID id) {
-		long cumulative = total(pkey(id, "playtime"));
-		Long join = JOIN_TIMES.get(id);
-		if (join == null) return cumulative;
-		return cumulative + Math.max(0L, (System.currentTimeMillis() - join) / 1000L);
-	}
 	public static long blocksPlaced(UUID id) { return total(pkey(id, "blocks_placed")); }
 	public static long blocksBroken(UUID id) { return total(pkey(id, "blocks_broken")); }
 	public static long advancements(UUID id) { return total(pkey(id, "advancements")); }

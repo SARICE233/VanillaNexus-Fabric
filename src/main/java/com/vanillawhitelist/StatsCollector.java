@@ -148,7 +148,9 @@ public class StatsCollector {
 			JsonObject po = new JsonObject();
 			po.addProperty("uuid", id.toString());
 			po.addProperty("name", p.getName().getString());
-			po.addProperty("playtime_seconds", Tracker.playtime(id));
+			// 原版 play_time 统计（tick→秒）：全历史、随存档持久化、天然含当前会话，
+			// 与 TabInfo 在 Tab 列表显示的在线时长同源，两处数字一致
+			po.addProperty("playtime_seconds", st.getValue(Stats.CUSTOM.get(Stats.PLAY_TIME)) / 20L);
 			po.addProperty("deaths", st.getValue(Stats.CUSTOM.get(Stats.DEATHS)));
 			po.addProperty("kills", st.getValue(Stats.CUSTOM.get(Stats.MOB_KILLS))
 					+ st.getValue(Stats.CUSTOM.get(Stats.PLAYER_KILLS)));
