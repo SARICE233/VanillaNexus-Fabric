@@ -78,6 +78,8 @@
   `ServerPlayer` 的子类）不计入 `online_count` / `players`，不触发 `player_event`，
   不进入 `player_stats_batch` / `player_advancements`；`entity_count` 仍包含它们。
   服务端可用 `excludeFakePlayers` 配置关闭此排除。
+- 服务端还对假人做了**机制层修复**（不影响消息格式）：睡觉比例计算排除假人
+  （`fixFakePlayerSleep`）、发给客户端的 Tab 玩家列表包剔除假人条目（`fixFakePlayerTabList`）。
 - `world_stats` 顶层带 `counter_scope: "since_mod_install"`，且字段语义已诚实化：
   `loaded_chunks` = 当前已加载区块（瞬时值）；`chunks_generated` = 自安装以来生成过的区块累计（真实探索量）；
   `explored_chunks` 已弃用（旧实现里它其实是 loaded_chunks，仅为兼容保留）。

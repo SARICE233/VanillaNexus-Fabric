@@ -40,6 +40,9 @@ VanillaWhitelist 家族中面向 **Minecraft 1.21.11** 的 Fabric 版本。
 **假人排除**：Chunkloader / Carpet 等假人模组的合成玩家（`ServerPlayer` 子类）不计入
 在线人数、玩家统计，也不触发任何玩家事件（`excludeFakePlayers` 可关）。
 
+**假人机制修复**：睡觉比例只算真人（假人不睡却占跳夜分母，`fixFakePlayerSleep` 可关）；
+发给客户端的 Tab 玩家列表包剔除假人条目，Tab 显示的玩家数恢复真实（`fixFakePlayerTabList` 可关）。
+
 ## 环境要求
 
 | 项 | 版本 |
@@ -68,6 +71,8 @@ VanillaWhitelist 家族中面向 **Minecraft 1.21.11** 的 Fabric 版本。
   "enabled": true,
   "serverId": "main",
   "excludeFakePlayers": true,
+  "fixFakePlayerSleep": true,
+  "fixFakePlayerTabList": true,
   "pollIntervalSeconds": 10,
   "pushIntervalSeconds": 30,
   "worldStatsIntervalSeconds": 300,

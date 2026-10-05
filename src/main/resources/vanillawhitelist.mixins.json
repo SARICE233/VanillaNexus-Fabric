@@ -3,6 +3,9 @@
 	"package": "com.vanillawhitelist.mixin",
 	"compatibilityLevel": "JAVA_21",
 	"mixins": [
+		"SleepStatusMixin",
+		"FakePlayerTabMixin",
+		"ClientboundPlayerInfoUpdatePacketAccessor",
 		"VanillaWhitelistMixin",
 		"AdvancementMixin"
 	],
