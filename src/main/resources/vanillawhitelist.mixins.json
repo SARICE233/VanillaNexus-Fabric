@@ -4,8 +4,6 @@
 	"compatibilityLevel": "JAVA_21",
 	"mixins": [
 		"SleepStatusMixin",
-		"FakePlayerTabMixin",
-		"ClientboundPlayerInfoUpdatePacketAccessor",
 		"VanillaWhitelistMixin",
 		"AdvancementMixin"
 	],

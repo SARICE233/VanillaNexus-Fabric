@@ -24,8 +24,6 @@ public class VwlConfig {
 	public boolean excludeFakePlayers = true;
 	/** 修复假人影响睡觉比例：跳夜人数计算排除假人（SleepStatus 注入，假人不睡却占分母） */
 	public boolean fixFakePlayerSleep = true;
-	/** 修复假人出现在 Tab 列表：发给客户端的玩家列表包剔除假人条目 */
-	public boolean fixFakePlayerTabList = true;
 
 	/**
 	 * HTTP 轮询间隔（秒）：把待发消息 POST 给网站，并取回待执行指令。
