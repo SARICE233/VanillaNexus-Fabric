@@ -1,5 +1,6 @@
 package com.vanillawhitelist.mixin;
 
+import com.vanillawhitelist.FakePlayers;
 import com.vanillawhitelist.VanillaWhitelistMod;
 import net.minecraft.advancements.AdvancementHolder;
 import net.minecraft.server.PlayerAdvancements;
@@ -18,7 +19,9 @@ public class AdvancementMixin {
 
 	@Inject(method = "award", at = @At("RETURN"))
 	private void vwl$onAward(AdvancementHolder holder, String criterion, CallbackInfoReturnable<Boolean> cir) {
-		if (Boolean.TRUE.equals(cir.getReturnValue()) && player != null) {
+		if (Boolean.TRUE.equals(cir.getReturnValue()) && player != null
+				// 假人不算成就（Chunkloader 等合成玩家）
+				&& !FakePlayers.excluded(VanillaWhitelistMod.config(), player)) {
 			VanillaWhitelistMod.onAdvancementEarned(player, holder.id().toString());
 		}
 	}

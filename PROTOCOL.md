@@ -74,6 +74,10 @@
 
 - `player_advancements.advancements` **只包含带 display 的进度**（玩家在成就界面看得到的），
   不含配方解锁型进度（`advancement/recipes/**`，原版 1600+ 进度里约占 92%）。
+- **合成玩家（假人）被排除**：Chunkloader 假人、Carpet 假人等模组假人（实现上是
+  `ServerPlayer` 的子类）不计入 `online_count` / `players`，不触发 `player_event`，
+  不进入 `player_stats_batch` / `player_advancements`；`entity_count` 仍包含它们。
+  服务端可用 `excludeFakePlayers` 配置关闭此排除。
 - `world_stats` 顶层带 `counter_scope: "since_mod_install"`，且字段语义已诚实化：
   `loaded_chunks` = 当前已加载区块（瞬时值）；`chunks_generated` = 自安装以来生成过的区块累计（真实探索量）；
   `explored_chunks` 已弃用（旧实现里它其实是 loaded_chunks，仅为兼容保留）。

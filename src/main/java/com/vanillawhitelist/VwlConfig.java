@@ -20,6 +20,8 @@ public class VwlConfig {
 	public String secret = "change-me-to-a-random-string";
 	public boolean enabled = true;
 	public String serverId = "main";
+	/** 是否把假人模组的合成玩家（Chunkloader 假人、Carpet 假人等 ServerPlayer 子类）排除出统计与事件 */
+	public boolean excludeFakePlayers = true;
 
 	/**
 	 * HTTP 轮询间隔（秒）：把待发消息 POST 给网站，并取回待执行指令。

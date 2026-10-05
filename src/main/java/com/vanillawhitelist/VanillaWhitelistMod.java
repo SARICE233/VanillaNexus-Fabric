@@ -110,12 +110,15 @@ public class VanillaWhitelistMod implements ModInitializer {
 
 		ServerPlayConnectionEvents.JOIN.register((listener, sender, server) -> {
 			ServerPlayer p = listener.player;
+			// 假人（Chunkloader 等）spawn 也走注册流程，会触发本事件——不记、不推
+			if (FakePlayers.excluded(config, p)) return;
 			Tracker.onJoin(p);
 			push(playerEvent("join", p).toString());
 		});
 
 		ServerPlayConnectionEvents.DISCONNECT.register((listener, server) -> {
 			ServerPlayer p = listener.player;
+			if (FakePlayers.excluded(config, p)) return;
 			long playtime = Tracker.onLeave(p);
 			JsonObject o = playerEvent("leave", p);
 			o.addProperty("playtime_seconds", playtime);
@@ -124,6 +127,8 @@ public class VanillaWhitelistMod implements ModInitializer {
 
 		ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
 			if (entity instanceof ServerPlayer p) {
+				// 假人在 marker/mobTarget 模式下可被"击杀"，同样不算玩家死亡
+				if (FakePlayers.excluded(config, p)) return;
 				JsonObject o = playerEvent("death", p);
 				o.addProperty("cause", source.getMsgId());
 				push(o.toString());
@@ -145,6 +150,7 @@ public class VanillaWhitelistMod implements ModInitializer {
 			if (config == null) return;
 			lastTickAt = System.currentTimeMillis();
 			for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+				if (FakePlayers.excluded(config, p)) continue;
 				String to = Tracker.checkDimensionChange(p);
 				if (to != null) {
 					JsonObject o = playerEvent("dimension_change", p);

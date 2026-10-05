@@ -61,7 +61,8 @@ public class StatsCollector {
 		o.addProperty("loaded_chunks", counts[0]);
 		o.addProperty("entity_count", counts[1]);
 
-		var players = server.getPlayerList().getPlayers();
+		// 按配置排除假人后统计在线玩家（Chunkloader 假人等合成玩家不算「在线」）
+		var players = realPlayers(server, config);
 		o.addProperty("online_count", players.size());
 		JsonArray arr = new JsonArray();
 		for (ServerPlayer p : players) {
@@ -107,8 +108,16 @@ public class StatsCollector {
 		}
 	}
 
-	/** world_stats：每个维度一条 */
-	public static JsonObject worldStats(MinecraftServer server, VwlConfig config) {
+	/** 在线玩家中排除假人（Chunkloader 假人、Carpet 假人等 ServerPlayer 子类合成玩家） */
+	private static java.util.List<ServerPlayer> realPlayers(MinecraftServer server, VwlConfig config) {
+		java.util.List<ServerPlayer> out = new java.util.ArrayList<>();
+		for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+			if (!FakePlayers.excluded(config, p)) out.add(p);
+		}
+		return out;
+	}
+
+	/** world_stats：每个维度一条 */	public static JsonObject worldStats(MinecraftServer server, VwlConfig config) {
 		JsonObject o = new JsonObject();
 		o.addProperty("type", "world_stats");
 		// 提示网站端：本消息里的累计字段都是「自模组安装起」的单调计数器，
@@ -142,7 +151,7 @@ public class StatsCollector {
 		JsonObject o = new JsonObject();
 		o.addProperty("type", "player_stats_batch");
 		JsonArray arr = new JsonArray();
-		for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+		for (ServerPlayer p : realPlayers(server, config)) {
 			UUID id = p.getUUID();
 			ServerStatsCounter st = p.getStats();
 			JsonObject po = new JsonObject();
@@ -256,7 +265,7 @@ public class StatsCollector {
 		JsonArray arr = new JsonArray();
 		java.util.Collection<net.minecraft.advancements.AdvancementHolder> all =
 				server.getAdvancements().getAllAdvancements();
-		for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+		for (ServerPlayer p : realPlayers(server, config)) {
 			JsonArray ids = new JsonArray();
 			for (net.minecraft.advancements.AdvancementHolder holder : all) {
 				if (holder.value().display().isEmpty()) continue; // 配方解锁型，不算成就

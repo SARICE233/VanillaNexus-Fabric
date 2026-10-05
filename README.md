@@ -37,6 +37,9 @@ VanillaWhitelist 家族中面向 **Minecraft 1.21.11** 的 Fabric 版本。
 在线时长读的是**原版 `play_time` 统计**（全历史、随存档持久化），与 [TabInfo](../../../server-note/tabinfo)
 在 Tab 列表显示的时长**同源一致**——Tab 上显示多久，网站就是多久。
 
+**假人排除**：Chunkloader / Carpet 等假人模组的合成玩家（`ServerPlayer` 子类）不计入
+在线人数、玩家统计，也不触发任何玩家事件（`excludeFakePlayers` 可关）。
+
 ## 环境要求
 
 | 项 | 版本 |
@@ -64,6 +67,7 @@ VanillaWhitelist 家族中面向 **Minecraft 1.21.11** 的 Fabric 版本。
   "secret": "改成 16 字符以上的随机串",
   "enabled": true,
   "serverId": "main",
+  "excludeFakePlayers": true,
   "pollIntervalSeconds": 10,
   "pushIntervalSeconds": 30,
   "worldStatsIntervalSeconds": 300,
