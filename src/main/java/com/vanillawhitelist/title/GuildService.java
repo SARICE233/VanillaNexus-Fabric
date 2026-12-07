@@ -186,6 +186,7 @@ public final class GuildService {
                         .then(Commands.argument("player", StringArgumentType.word())
                                 .executes(GuildService::transfer)))
                 .then(Commands.literal("info").executes(GuildService::info))
+                .then(Commands.literal("top").executes(GuildService::top))
                 .then(Commands.literal("contribute").executes(GuildService::contribute))
                 .then(Commands.literal("chat")
                         .then(Commands.argument("message", StringArgumentType.greedyString())
@@ -202,7 +203,7 @@ public final class GuildService {
 
     private static int help(CommandContext<CommandSourceStack> ctx) {
         ctx.getSource().sendSuccess(() -> Component.literal(
-                "[公会] /playertitle guild <create|disband|invite|join|leave|kick|promote|demote|transfer|info|contribute|chat|bank|buff>"), false);
+                "[公会] /playertitle guild <create|disband|invite|join|leave|kick|promote|demote|transfer|info|top|contribute|chat|bank|buff>"), false);
         ctx.getSource().sendSuccess(() -> Component.literal(
                 "[公会] 创建、解散、邀请、踢出、晋升、捐献、聊天；等级提升解锁公会 buff"), false);
         return 1;
@@ -399,8 +400,31 @@ public final class GuildService {
                         + " | 经验 " + guild.experience() + " | 成员 " + members.size()
                         + " | 银行 " + guild.bankRows() + " 行").withStyle(ChatFormatting.GOLD), false);
         ctx.getSource().sendSuccess(() -> Component.literal(
-                "[公会] 会长 UUID: " + guild.leaderUuid() + " | 你的职位: " + member.rank()
+                "[公会] 会长 UUID: " + guild.leaderUuid() + " | 你的职位: " + rankLabel(member.rank())
                         + " | 贡献: " + member.contribution()), false);
+        return 1;
+    }
+
+    private static int top(CommandContext<CommandSourceStack> ctx) {
+        ServerPlayer player = player(ctx.getSource());
+        if (player == null) return fail(ctx, "该命令只能由玩家执行");
+        GuildMember member = memberOf(player.getUUID());
+        if (member == null) return fail(ctx, "你还没有加入公会");
+        Store s = store;
+        if (s == null) return fail(ctx, "公会存储不可用");
+        List<GuildMember> members = s.members(member.guildId());
+        members.sort((a, b) -> Long.compare(b.contribution(), a.contribution()));
+        Guild guild = guildOf(member.guildId());
+        ctx.getSource().sendSuccess(() -> Component.literal(
+                "[公会] " + (guild == null ? "本公会" : guild.name()) + " 贡献榜（共 " + members.size() + " 人）")
+                .withStyle(ChatFormatting.GOLD), false);
+        int shown = Math.min(10, members.size());
+        for (int i = 0; i < shown; i++) {
+            GuildMember m = members.get(i);
+            final int rank = i + 1;
+            ctx.getSource().sendSuccess(() -> Component.literal(
+                    "[公会] " + rank + ". " + m.playerName() + " [" + rankLabel(m.rank()) + "] — " + m.contribution()), false);
+        }
         return 1;
     }
 
@@ -581,6 +605,15 @@ public final class GuildService {
 
     private static boolean validName(String name) {
         return name != null && name.matches("[\\p{L}\\p{N}_]{2,16}");
+    }
+
+    private static String rankLabel(String rank) {
+        return switch (rank == null ? "" : rank) {
+            case RANK_LEADER -> "会长";
+            case RANK_OFFICER -> "副会长";
+            case RANK_MEMBER -> "成员";
+            default -> rank;
+        };
     }
 
     private static boolean validTag(String tag) {

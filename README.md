@@ -23,9 +23,12 @@ VanillaWhitelist 家族中面向 **Minecraft 1.21.11** 的 Fabric 版本。
 `player_event` / `performance_alert` / `whitelist_result`）与 WS 版 v1 协议**完全一致**，
 网站端可以复用同一套消息解析。差异只在传输信封，见 [`PROTOCOL.md`](./PROTOCOL.md)。
 
-## ⚠️ 仅安装在服务端
+## 服务端必需 · 客户端可选
 
-**这是服务端模组，不要装进客户端。** mod 元数据已声明 `"environment": "server"`。
+- **服务端必须安装**：白名单、上报、称号数据都在服务端。
+- **客户端可选**：装上同一个 jar 后，`/playertitle gui` 会打开客户端富 GUI（渐变标题、进度条、点击操作）。
+- **不装客户端也有兜底**：服务端会自动回退到原版容器 GUI（仓库/矿物商店/成就商店），功能不缺失。
+- 客户端与服务端通过自定义 Payload 握手；未握手的原版客户端永远走容器 GUI，不会报错。
 
 ## 功能
 
@@ -50,11 +53,13 @@ Tab 列表**保留显示**假人条目；头部"在线人数"的口径由 TabInf
 - **Tab 前缀**：`[组织-玩家] 称号`，逐字符渐变/彩虹/波浪/故障着色；与 tabinfo 组合显示，
   反射失败自动降级为原版玩家名。
 - **称号 buff**：佩戴称号后每 20 tick 续期，配置在 `config/vanillawhitelist-titles.json`。
-- **GUI**：`/playertitle gui` 打开原版容器界面（仓库 / 矿物商店 / 成就商店 / 组织）。
+- **GUI**：`/playertitle gui`。客户端装了模组 → 富界面（渐变、进度、点击兑换）；没装 → 原版容器界面兜底。
   矿物商店左键自动提交背包中的对应矿物，达标即解锁并佩戴；仓库点击佩戴。
 - **矿物商店 5 称号**：万磁王（铁锭 9999）、闪耀的王老五（钻石 9999）、WTU土豪金
   （金锭 9999）、我有炼铜癖！（铜锭 9999）、下界统御（下界合金碎片 999，故障风格）。
-- **组织/公会**：`/playertitle guild <create|invite|join|leave|kick|promote|demote|transfer|info|contribute|chat|bank|buff>`；
+- **成就商店**：初出茅庐(10)/探险家(50)/成就猎人(100)，按可见成就数自动解锁，GUI 可兑换。
+- **随机佩戴**：`/playertitle random` 从已解锁且启用的称号里随机选一个。
+- **组织/公会**：`/playertitle guild <create|invite|join|leave|kick|promote|demote|transfer|info|top|contribute|chat|bank|buff>`；
   公会等级按累计贡献提升，2/3/5 级解锁速度/急迫/抗性 buff；公会银行支持存取。
 - **控制台特权**（仅控制台）：`/playertitle lock fuzhu <玩家>`、`lock pain <玩家>`、`lock remove <玩家>`。
   被锁玩家获得附魔木棍：腐竹双击左键传送目标回出生点、左键生物抹除；疼痛右键施加
@@ -132,8 +137,15 @@ Tab 列表**保留显示**假人条目；头部"在线人数"的口径由 TabInf
 | `/vwl on` / `/vwl off` | 运行时总开关（写回配置文件，重启仍有效） |
 | `/vwl stats` | 入队一次全量快照（随下次 POST 发出） |
 | `/vwl whitelist add\|remove <玩家>` | 手动管理白名单 |
+| `/vwl whitelist addtemp <玩家> <小时>` | 临时白名单，到期自动移除 |
+| `/vwl whitelist temps` | 查看未到期的临时白名单 |
 | `/vwl reload` | 重载配置并重启上报 |
 | `/vwl protocol <1\|2>` | 切换上报协议(v1 仅灰度；v2 为 nonce+签名) |
+| `/vwl top <metric> [n]` | 玩家排行(playtime/blocks/deaths/kills/advancements) |
+| `/vwl export` | 导出玩家累计 CSV + JSON 到 `config/vwl-exports/` |
+| `/vwl doctor` | 一键自检配置/存储/网站验签 |
+| `/vwl audit [n]` | 查看最近远端指令审计 |
+| `/vwl report` | 累计玩家、总时长、队列、临时白名单摘要 |
 | `/vwl resync` | 分页回传本地玩家累计快照（远端数据丢失恢复用） |
 | `/vwl import` | 强制重新扫描世界文件导入离线玩家累计 |
 | `/playertitle ...` | 称号/GUI/公会/控制台特权，见「称号系统」一节 |

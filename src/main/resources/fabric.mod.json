@@ -13,10 +13,13 @@
 	},
 	"license": "MIT",
 	"icon": "assets/vanillawhitelist/icon.png",
-	"environment": "server",
+	"environment": "*",
 	"entrypoints": {
 		"main": [
 			"com.vanillawhitelist.VanillaWhitelistMod"
+		],
+		"client": [
+			"com.vanillawhitelist.client.VwlClient"
 		]
 	},
 	"mixins": [

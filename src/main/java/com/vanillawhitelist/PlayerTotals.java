@@ -55,6 +55,8 @@ public final class PlayerTotals {
     private static final AtomicBoolean EXPORTING = new AtomicBoolean();
     private static volatile long lastExportAt;
     private static volatile Database database;
+    /** 在线玩家的原版成就计数缓存：避免每次快照/重同步都扫描全部进度 */
+    private static final Map<UUID, Long> ADVANCEMENT_COUNTS = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** 一行玩家累计。 */
     public record Row(String uuid, String name, long firstJoin, long lastJoin,
@@ -81,6 +83,7 @@ public final class PlayerTotals {
 
     public static void detach() {
         database = null;
+        ADVANCEMENT_COUNTS.clear();
     }
 
     public static int playerCount() {
@@ -88,14 +91,30 @@ public final class PlayerTotals {
         return db == null ? 0 : db.countPlayerTotals();
     }
 
-    /** 登录时只更新身份与最后登录时间，避免每次登录都做全量成就扫描。 */
+    /** 登录时更新身份与最后登录时间，并缓存原版成就计数（之后只随事件递增）。 */
     public static void touch(ServerPlayer player) {
         Database db = database;
         if (db == null || player == null || !db.isReady()) return;
         long now = System.currentTimeMillis();
+        long advancements = countOnlineAdvancements(player);
+        ADVANCEMENT_COUNTS.put(player.getUUID(), advancements);
         db.upsertPlayerTotals(List.of(new Row(player.getStringUUID(), player.getName().getString(),
                 Tracker.firstJoinMillis(player.getUUID()), now,
-                0L, 0L, 0L, 0L, 0L, 0L, 0L, now)));
+                0L, 0L, 0L, 0L, 0L, 0L, advancements, now)));
+    }
+
+    /** 玩家获得一个可见成就时递增缓存；缺失缓存时重新扫描一次。 */
+    public static void onAdvancement(ServerPlayer player) {
+        if (player == null) return;
+        UUID id = player.getUUID();
+        ADVANCEMENT_COUNTS.compute(id, (key, old) ->
+                old == null ? countOnlineAdvancements(player) : old + 1L);
+    }
+
+    /** 当前缓存的原版成就数；没有缓存时返回 -1。 */
+    public static long advancementCount(UUID id) {
+        Long value = id == null ? null : ADVANCEMENT_COUNTS.get(id);
+        return value == null ? -1L : value;
     }
 
     /** 离开时落一次完整快照（此时 Tracker 已把本会话增量并入总数）。 */
@@ -103,6 +122,7 @@ public final class PlayerTotals {
         Database db = database;
         if (db == null || player == null || !db.isReady()) return;
         db.upsertPlayerTotals(List.of(buildRow(player)));
+        ADVANCEMENT_COUNTS.remove(player.getUUID());
     }
 
     /** 定时刷新在线玩家；由主类按 playerStatsIntervalSeconds 调用。 */
@@ -130,11 +150,12 @@ public final class PlayerTotals {
         long kills = stats.getValue(Stats.CUSTOM.get(Stats.MOB_KILLS))
                 + stats.getValue(Stats.CUSTOM.get(Stats.PLAYER_KILLS));
         long distance = stats.getValue(Stats.CUSTOM.get(Stats.WALK_ONE_CM));
+        long advancements = ADVANCEMENT_COUNTS.computeIfAbsent(id, key -> countOnlineAdvancements(player));
         return new Row(id.toString(), player.getName().getString(),
                 Tracker.firstJoinMillis(id), Tracker.lastJoinMillis(id),
                 playtime, deaths, kills,
                 Tracker.liveBlocksPlaced(id), Tracker.liveBlocksBroken(id), distance,
-                countOnlineAdvancements(player), System.currentTimeMillis());
+                advancements, System.currentTimeMillis());
     }
 
     private static long countOnlineAdvancements(ServerPlayer player) {
@@ -173,6 +194,7 @@ public final class PlayerTotals {
                 Map<String, String> names = readUserCache(server);
                 Map<String, Row> previous = new HashMap<>();
                 for (Row row : db.allPlayerTotals()) previous.put(row.uuid(), row);
+                Map<String, Long> counters = db.allPlayerLongs();
 
                 Set<String> uuids = new LinkedHashSet<>(names.keySet());
                 uuids.addAll(previous.keySet());
@@ -202,10 +224,15 @@ public final class PlayerTotals {
                         Row prev = previous.get(uuid);
                         StatsFile stats = readStatsFile(server, uuid);
                         long advancements = countFileAdvancements(server, uuid, display);
-                        long first = Math.max(Tracker.firstJoinMillis(id), prev == null ? 0L : prev.firstJoin());
-                        long last = Math.max(Tracker.lastJoinMillis(id), prev == null ? 0L : prev.lastJoin());
-                        long placed = Math.max(Tracker.blocksPlaced(id), prev == null ? 0L : prev.blocksPlaced());
-                        long broken = Math.max(Tracker.blocksBroken(id), prev == null ? 0L : prev.blocksBroken());
+                        String prefix = "player_" + uuid + "_";
+                        long first = Math.max(counters.getOrDefault(prefix + "first_join", 0L),
+                                prev == null ? 0L : prev.firstJoin());
+                        long last = Math.max(counters.getOrDefault(prefix + "last_join", 0L),
+                                prev == null ? 0L : prev.lastJoin());
+                        long placed = Math.max(counters.getOrDefault(prefix + "blocks_placed", 0L),
+                                prev == null ? 0L : prev.blocksPlaced());
+                        long broken = Math.max(counters.getOrDefault(prefix + "blocks_broken", 0L),
+                                prev == null ? 0L : prev.blocksBroken());
                         String name = names.getOrDefault(uuid, prev == null ? "unknown" : prev.name());
                         row = new Row(uuid, name, first, last,
                                 Math.max(stats.playtimeSeconds(), prev == null ? 0L : prev.playtimeSeconds()),
@@ -393,7 +420,7 @@ public final class PlayerTotals {
                     int from = page * PAGE_SIZE;
                     int to = Math.min(rows.size(), from + PAGE_SIZE);
                     for (int i = from; i < to; i++) {
-                        players.add(toJson(rows.get(i)));
+                        players.add(rowToJson(rows.get(i)));
                     }
                     message.add("players", players);
                     VanillaWhitelistMod.pushMessage(message.toString());
@@ -407,7 +434,8 @@ public final class PlayerTotals {
         });
     }
 
-    private static JsonObject toJson(Row row) {
+    /** 单行累计转 JSON（快照与本地导出共用）。 */
+    public static JsonObject rowToJson(Row row) {
         JsonObject o = new JsonObject();
         o.addProperty("uuid", row.uuid());
         o.addProperty("name", row.name());

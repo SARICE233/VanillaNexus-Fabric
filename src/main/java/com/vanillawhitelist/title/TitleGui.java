@@ -1,5 +1,6 @@
 package com.vanillawhitelist.title;
 
+import com.vanillawhitelist.PlayerTotals;
 import com.vanillawhitelist.title.logic.ItemRequirement;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.component.DataComponents;
@@ -189,7 +190,7 @@ public final class TitleGui {
             for (int i = 0; i < 54; i++) container.setItem(i, ItemStack.EMPTY);
             tab(0, Items.CHEST, "仓库", "已解锁称号、佩戴与状态", state.view == View.WAREHOUSE);
             tab(1, Items.DIAMOND, "矿物商店", "提交矿物，兑换 5 个商店称号", state.view == View.MINERAL);
-            tab(2, Items.NETHER_STAR, "成就商店", "后续版本开放", state.view == View.ACHIEVEMENT);
+            tab(2, Items.NETHER_STAR, "成就商店", "用可见成就解锁", state.view == View.ACHIEVEMENT);
             tab(3, Items.WRITABLE_BOOK, "组织", "公会与组织前缀", state.view == View.GUILD);
             if (state.page > 0) {
                 container.setItem(7, icon(Items.ARROW, "上一页", List.of(lore("第 " + state.page + " 页")), false));
@@ -228,7 +229,7 @@ public final class TitleGui {
                 TitleConfig.Entry entry = owned.get(i);
                 boolean isEquipped = entry.id().equals(equipped);
                 container.setItem(TAB_COUNT + (i - from), icon(Items.NAME_TAG, entry.displayName(), List.of(
-                        lore("id: " + entry.id()),
+                        lore("编号: " + entry.id()),
                         lore(isEquipped ? "状态: 佩戴中" : "状态: 已解锁"),
                         lore("点击佩戴")), isEquipped));
             }
@@ -249,7 +250,8 @@ public final class TitleGui {
                 boolean owned = manager.isOwned(player.getUUID(), entry.id());
                 boolean equippedNow = entry.id().equals(equipped);
                 List<Component> lore = new ArrayList<>();
-                lore.add(lore("需求: " + requirement.itemId() + " × " + requirement.count()));
+                lore.add(Component.literal("需求: ").append(displayName(requirement))
+                        .append(" × " + requirement.count()).withStyle(ChatFormatting.GRAY));
                 lore.add(lore("已提交: " + contributed + " / " + requirement.count()));
                 if (owned) {
                     lore.add(lore(equippedNow ? "状态: 佩戴中" : "状态: 已解锁，点击佩戴"));
@@ -313,23 +315,59 @@ public final class TitleGui {
         }
 
         private void clickAchievement(int index) {
-            player.sendSystemMessage(Component.literal("[称号] 成就商店后续版本开放")
-                    .withStyle(ChatFormatting.GRAY));
+            List<TitleConfig.Entry> entries = achievementEntries();
+            if (index < 0 || index >= entries.size()) return;
+            TitleConfig.Entry entry = entries.get(index);
+            if (manager.isOwned(player.getUUID(), entry.id())) {
+                if (manager.equip(player.getUUID(), entry.id())) {
+                    player.sendSystemMessage(Component.literal("[称号] 已佩戴: " + entry.displayName())
+                            .withStyle(ChatFormatting.GREEN));
+                }
+                return;
+            }
+            long total = Math.max(0L, PlayerTotals.advancementCount(player.getUUID()));
+            long need = entry.requirement().count();
+            if (total < need) {
+                player.sendSystemMessage(Component.literal("[称号] 成就进度 " + total + " / " + need
+                        + "，还差 " + (need - total) + " 个可见成就").withStyle(ChatFormatting.YELLOW));
+                return;
+            }
+            if (manager.unlock(player.getUUID(), entry.id())) {
+                manager.equip(player.getUUID(), entry.id());
+                player.sendSystemMessage(Component.literal("[称号] 成就达标，解锁并佩戴: " + entry.displayName())
+                        .withStyle(ChatFormatting.GREEN));
+            } else {
+                player.sendSystemMessage(Component.literal("[称号] 兑换失败").withStyle(ChatFormatting.RED));
+            }
         }
 
         private void renderAchievement() {
             List<TitleConfig.Entry> entries = achievementEntries();
             if (entries.isEmpty()) {
-                container.setItem(TAB_COUNT, icon(Items.BARRIER, "后续版本开放", List.of(
-                        lore("成就商店尚未启用"),
-                        lore("当前版本仅开放矿物商店")), false));
+                container.setItem(TAB_COUNT, icon(Items.BARRIER, "暂无成就称号", List.of(
+                        lore("在 vanillawhitelist-titles.json 里添加"),
+                        lore("\"source\": \"achievement\" 的称号")), false));
                 return;
             }
+            long total = Math.max(0L, PlayerTotals.advancementCount(player.getUUID()));
+            String equipped = manager.getSelected(player.getUUID()).orElse("");
             int from = state.page * PAGE_SIZE;
             for (int i = from; i < entries.size() && i < from + PAGE_SIZE; i++) {
                 TitleConfig.Entry entry = entries.get(i);
-                container.setItem(TAB_COUNT + (i - from), icon(Items.PAPER, entry.displayName(),
-                        List.of(lore("来源: 成就商店"), lore("待管理员发放")), false));
+                boolean owned = manager.isOwned(player.getUUID(), entry.id());
+                long need = entry.requirement().count();
+                List<Component> lore = new ArrayList<>();
+                lore.add(lore("来源: 成就商店"));
+                lore.add(lore("可见成就: " + total + " / " + need));
+                if (owned) {
+                    lore.add(lore(entry.id().equals(equipped) ? "状态: 佩戴中" : "状态: 已解锁，点击佩戴"));
+                } else if (total >= need) {
+                    lore.add(lore("已达标，点击兑换"));
+                } else {
+                    lore.add(lore("还差 " + (need - total) + " 个成就"));
+                }
+                container.setItem(TAB_COUNT + (i - from),
+                        icon(Items.NETHER_STAR, entry.displayName(), lore, owned));
             }
         }
 
@@ -367,6 +405,14 @@ public final class TitleGui {
             Identifier id = Identifier.tryParse(requirement.itemId());
             Item item = id == null ? null : BuiltInRegistries.ITEM.getValue(id);
             return item == null || item == Items.AIR ? Items.PAPER : item;
+        }
+
+        /** 让客户端按自己的语言显示物品名，例如 iron_ingot → 铁锭。 */
+        private static Component displayName(ItemRequirement requirement) {
+            Identifier id = Identifier.tryParse(requirement.itemId());
+            Item item = id == null ? null : BuiltInRegistries.ITEM.getValue(id);
+            if (item == null || item == Items.AIR) return Component.literal(requirement.itemId());
+            return Component.translatable(item.getDescriptionId());
         }
 
         private ItemStack icon(Item item, String name, List<Component> loreLines, boolean glint) {

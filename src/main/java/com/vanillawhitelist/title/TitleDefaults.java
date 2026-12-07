@@ -20,7 +20,8 @@ import java.util.Map;
  *
  * <p>5 个矿物商店称号的阈值是需求里写死的精确值，不允许在别处再复制一份：
  * 万磁王=铁锭 9999、闪耀的王老五=钻石 9999、WTU土豪金=金锭 9999、
- * 我有炼铜癖！=铜锭 9999、下界统御=下界合金碎片 999（故障风格，首尾乱码）。</p>
+ * 我有炼铜癖！=铜锭 9999、下界统御=下界合金碎片 999（故障风格，首尾乱码）。
+ * 另有 3 个成就商店称号，requirement.count 表示所需可见成就数。</p>
  */
 public final class TitleDefaults {
 
@@ -28,6 +29,8 @@ public final class TitleDefaults {
     public static final String FILE_NAME = "vanillawhitelist-titles.json";
     /** 矿物商店称号的来源标记。 */
     public static final String SOURCE_MINERAL_SHOP = "mineral_shop";
+    /** 成就商店称号的来源标记。 */
+    public static final String SOURCE_ACHIEVEMENT = "achievement";
 
     /** 万磁王：铁锭 9999。 */
     public static final String MAGNET_ID = "magnet_king";
@@ -71,7 +74,7 @@ public final class TitleDefaults {
 
     /** 出厂默认配置对象。 */
     public static TitleConfig defaults() {
-        List<TitleConfig.Entry> entries = new ArrayList<>(5);
+        List<TitleConfig.Entry> entries = new ArrayList<>(8);
         entries.add(entry(MAGNET_ID, MAGNET_NAME, TitleStyle.GRADIENT, 24,
                 new int[]{0xFFB71C1C, 0xFFFF5252, 0xFF7C4DFF},
                 new BuffSpec[]{BuffSpec.of("minecraft:strength", 0, 600)},
@@ -92,6 +95,15 @@ public final class TitleDefaults {
                 new int[]{0xFF8E24AA, 0xFFFF6D00, 0xFF212121},
                 new BuffSpec[]{BuffSpec.of("minecraft:fire_resistance", 0, 1200)},
                 NETHER_ITEM, NETHER_COUNT, true, NETHER_GLITCH_GLYPHS));
+        entries.add(achievementEntry("novice", "初出茅庐", TitleStyle.GRADIENT, 22,
+                new int[]{0xFF66BB6A, 0xFFB9F6CA, 0xFF00897B},
+                new BuffSpec[]{BuffSpec.of("minecraft:speed", 0, 600)}, 10));
+        entries.add(achievementEntry("explorer", "探险家", TitleStyle.WAVE, 26,
+                new int[]{0xFF29B6F6, 0xFFB3E5FC, 0xFF0277BD},
+                new BuffSpec[]{BuffSpec.of("minecraft:night_vision", 0, 600)}, 50));
+        entries.add(achievementEntry("achievement_hunter", "成就猎人", TitleStyle.RAINBOW, 18,
+                new int[]{0xFFFFD54F, 0xFFFFF8E1, 0xFFFF6F00},
+                new BuffSpec[]{BuffSpec.of("minecraft:health_boost", 1, 600)}, 100));
 
         TitleConfig.Builder builder = TitleConfig.builder()
                 .version(TitleConfig.CURRENT_VERSION)
@@ -133,5 +145,17 @@ public final class TitleDefaults {
         TitleSpec spec = TitleSpec.of(id, display, style, palette, speed, glitchGlyphs, buffList);
         ItemRequirement requirement = ItemRequirement.of(item, count);
         return new TitleConfig.Entry(spec, display, SOURCE_MINERAL_SHOP, true, requirement, glitch);
+    }
+
+    private static TitleConfig.Entry achievementEntry(String id, String display, TitleStyle style, int speed,
+                                                       int[] palette, BuffSpec[] buffs, int achievements) {
+        List<BuffSpec> buffList = new ArrayList<>(buffs.length);
+        for (BuffSpec buff : buffs) {
+            buffList.add(buff);
+        }
+        TitleSpec spec = TitleSpec.of(id, display, style, palette, speed, 0, buffList);
+        // 成就商店用 minecraft:air 作为哨兵物品，count 表示所需可见成就数
+        ItemRequirement requirement = ItemRequirement.of("minecraft:air", achievements);
+        return new TitleConfig.Entry(spec, display, SOURCE_ACHIEVEMENT, true, requirement, false);
     }
 }

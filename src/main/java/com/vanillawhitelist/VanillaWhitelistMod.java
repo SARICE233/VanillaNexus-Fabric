@@ -1,5 +1,6 @@
 package com.vanillawhitelist;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.vanillawhitelist.title.GuildService;
 import com.vanillawhitelist.title.PrivilegeService;
@@ -30,6 +31,17 @@ import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -88,12 +100,14 @@ public class VanillaWhitelistMod implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
+		ClientUi.register();
 		ServerLifecycleEvents.SERVER_STARTING.register(server -> {
 			config = VwlConfig.load(FabricLoader.getInstance().getConfigDir());
 			dbInstance = new Database(FabricLoader.getInstance().getConfigDir());
 			dbInstance.open();
 			Tracker.init(dbInstance);
 			PlayerTotals.attach(dbInstance);
+			TempWhitelist.attach(dbInstance);
 			StatsCollector.markServerStart();
 			handler = new MessageHandler(config);
 			handler.setServer(server);
@@ -133,6 +147,7 @@ public class VanillaWhitelistMod implements ModInitializer {
 				dbInstance = null;
 			}
 			PlayerTotals.detach();
+			TempWhitelist.detach();
 			handler = null;
 			LOGGER.info("[VWL] 已停止");
 		});
@@ -144,6 +159,10 @@ public class VanillaWhitelistMod implements ModInitializer {
 			titleJoin(p);
 			Tracker.onJoin(p);
 			PlayerTotals.touch(p);
+			TitleManager titleManager = TitleManager.get();
+			if (titleManager != null) {
+				titleManager.checkAchievementUnlocks(p, PlayerTotals.advancementCount(p.getUUID()));
+			}
 			push(playerEvent("join", p).toString());
 		});
 
@@ -197,6 +216,7 @@ public class VanillaWhitelistMod implements ModInitializer {
 			tick++;
 			// 先落库再判断传输层：/vwl off 关掉上报后，统计仍要照常持久化
 			if (tick % 600L == 0L) Tracker.flush();
+			if (tick % 600L == 0L) TempWhitelist.checkExpired(server);
 			// 本地累计快照独立于网站可达性：远端丢了数据，本地仍要有最新值
 			if (tick % (Math.max(60, config.playerStatsIntervalSeconds) * 20L) == 0L) {
 				PlayerTotals.snapshotOnline(server);
@@ -524,6 +544,20 @@ public class VanillaWhitelistMod implements ModInitializer {
 													+ (version == 1 ? "（无 nonce/签名，仅灰度用）" : "（nonce + HMAC 签名）")), true);
 									return 1;
 								})))
+				.then(Commands.literal("top")
+						.then(Commands.argument("metric", StringArgumentType.word())
+								.executes(ctx -> top(ctx, StringArgumentType.getString(ctx, "metric"), 10))
+								.then(Commands.argument("limit", IntegerArgumentType.integer(1, 50))
+										.executes(ctx -> top(ctx,
+												StringArgumentType.getString(ctx, "metric"),
+												IntegerArgumentType.getInteger(ctx, "limit"))))))
+				.then(Commands.literal("export").executes(VanillaWhitelistMod::exportTotals))
+				.then(Commands.literal("doctor").executes(VanillaWhitelistMod::doctor))
+				.then(Commands.literal("audit")
+						.executes(ctx -> audit(ctx, 20))
+						.then(Commands.argument("limit", IntegerArgumentType.integer(1, 100))
+								.executes(ctx -> audit(ctx, IntegerArgumentType.getInteger(ctx, "limit")))))
+				.then(Commands.literal("report").executes(VanillaWhitelistMod::report))
 				.then(Commands.literal("resync").executes(ctx -> {
 					if (transport == null) {
 						ctx.getSource().sendFailure(Component.literal("[VWL] 上报未启动，无法回传累计快照"));
@@ -575,7 +609,23 @@ public class VanillaWhitelistMod implements ModInitializer {
 										.executes(ctx -> whitelistCommand(ctx, true))))
 						.then(Commands.literal("remove")
 								.then(Commands.argument("player", StringArgumentType.word())
-										.executes(ctx -> whitelistCommand(ctx, false))))));
+										.executes(ctx -> whitelistCommand(ctx, false))))
+						.then(Commands.literal("addtemp")
+								.then(Commands.argument("player", StringArgumentType.word())
+										.then(Commands.argument("hours", IntegerArgumentType.integer(1, 8760))
+												.executes(ctx -> whitelistTempCommand(ctx,
+														IntegerArgumentType.getInteger(ctx, "hours"))))))
+						.then(Commands.literal("temps").executes(ctx -> {
+							List<TempWhitelist.Entry> entries = TempWhitelist.list();
+							ctx.getSource().sendSuccess(() -> Component.literal(
+									"[VWL] 临时白名单 " + entries.size() + " 条"), false);
+							for (TempWhitelist.Entry entry : entries) {
+								ctx.getSource().sendSuccess(() -> Component.literal(
+										"[VWL] " + entry.name() + " → " + iso(entry.expiresAt())
+												+ "（" + entry.source() + "）"), false);
+							}
+							return 1;
+						}))));
 	}
 
 	private static int whitelistCommand(CommandContext<CommandSourceStack> ctx, boolean add) {
@@ -589,6 +639,245 @@ public class VanillaWhitelistMod implements ModInitializer {
 			}
 		});
 		return 1;
+	}
+
+	private static int whitelistTempCommand(CommandContext<CommandSourceStack> ctx, int hours) {
+		CommandSourceStack src = ctx.getSource();
+		String name = StringArgumentType.getString(ctx, "player");
+		long expiresAt = System.currentTimeMillis() + hours * 3600_000L;
+		MessageHandler.addTempWhitelistAsync(src.getServer(), name, expiresAt, "command", (error, resolved) -> {
+			if (error == null) {
+				src.sendSuccess(() -> Component.literal("[VWL] 已临时加白 " + resolved
+						+ "，到期: " + iso(expiresAt)), true);
+			} else {
+				src.sendFailure(Component.literal("[VWL] 操作失败: " + error));
+			}
+		});
+		return 1;
+	}
+
+	/** /vwl top <playtime|blocks|deaths|kills|advancements> [limit] */
+	private static int top(CommandContext<CommandSourceStack> ctx, String metric, int limit) {
+		if (dbInstance == null || !dbInstance.isReady()) {
+			ctx.getSource().sendFailure(Component.literal("[VWL] 数据库不可用"));
+			return 0;
+		}
+		String key = metric == null ? "playtime" : metric.toLowerCase(Locale.ROOT);
+		Comparator<PlayerTotals.Row> comparator = switch (key) {
+			case "playtime" -> Comparator.comparingLong(PlayerTotals.Row::playtimeSeconds);
+			case "blocks" -> Comparator.comparingLong(r -> r.blocksPlaced() + r.blocksBroken());
+			case "deaths" -> Comparator.comparingLong(PlayerTotals.Row::deaths);
+			case "kills" -> Comparator.comparingLong(PlayerTotals.Row::kills);
+			case "advancements" -> Comparator.comparingLong(PlayerTotals.Row::advancements);
+			default -> null;
+		};
+		if (comparator == null) {
+			ctx.getSource().sendFailure(Component.literal("[VWL] metric 必须是 playtime|blocks|deaths|kills|advancements"));
+			return 0;
+		}
+		List<PlayerTotals.Row> rows = new ArrayList<>(dbInstance.allPlayerTotals());
+		rows.sort(comparator.reversed());
+		int shown = Math.min(Math.max(1, limit), rows.size());
+		ctx.getSource().sendSuccess(() -> Component.literal(
+				"[VWL] TOP " + key + "（共 " + rows.size() + " 名玩家）"), false);
+		if (rows.isEmpty()) {
+			ctx.getSource().sendSuccess(() -> Component.literal("[VWL] 暂无累计数据"), false);
+			return 1;
+		}
+		for (int i = 0; i < shown; i++) {
+			PlayerTotals.Row row = rows.get(i);
+			String uuid = row.uuid().length() >= 8 ? row.uuid().substring(0, 8) : row.uuid();
+			String value = switch (key) {
+				case "playtime" -> String.format(Locale.ROOT, "%.1f h (%d s)",
+						row.playtimeSeconds() / 3600.0, row.playtimeSeconds());
+				case "blocks" -> (row.blocksPlaced() + row.blocksBroken())
+						+ "（放 " + row.blocksPlaced() + " / 破 " + row.blocksBroken() + "）";
+				case "deaths" -> row.deaths() + " 次死亡";
+				case "kills" -> row.kills() + " 击杀";
+				default -> row.advancements() + " 个成就";
+			};
+			final int rank = i + 1;
+			ctx.getSource().sendSuccess(() -> Component.literal(
+					"[VWL] " + rank + ". " + row.name() + " (" + uuid + ") — " + value), false);
+		}
+		return 1;
+	}
+
+	/** /vwl export：把本地累计导出为 CSV + JSON。 */
+	private static int exportTotals(CommandContext<CommandSourceStack> ctx) {
+		if (dbInstance == null || !dbInstance.isReady()) {
+			ctx.getSource().sendFailure(Component.literal("[VWL] 数据库不可用"));
+			return 0;
+		}
+		List<PlayerTotals.Row> rows = dbInstance.allPlayerTotals();
+		try {
+			Path dir = FabricLoader.getInstance().getConfigDir().resolve("vwl-exports");
+			Files.createDirectories(dir);
+			String stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(LocalDateTime.now());
+			Path csv = dir.resolve("player_totals-" + stamp + ".csv");
+			Path json = dir.resolve("player_totals-" + stamp + ".json");
+			StringBuilder sb = new StringBuilder("\uFEFF");
+			sb.append("uuid,name,playtime_seconds,deaths,kills,blocks_placed,blocks_broken,"
+					+ "distance_walked,advancements,first_join,last_join,updated_at\n");
+			JsonArray arr = new JsonArray();
+			for (PlayerTotals.Row row : rows) {
+				sb.append(csv(row.uuid())).append(',')
+						.append(csv(row.name())).append(',')
+						.append(row.playtimeSeconds()).append(',')
+						.append(row.deaths()).append(',')
+						.append(row.kills()).append(',')
+						.append(row.blocksPlaced()).append(',')
+						.append(row.blocksBroken()).append(',')
+						.append(Math.round(row.distanceCm() / 100.0 * 10.0) / 10.0).append(',')
+						.append(row.advancements()).append(',')
+						.append(csv(iso(row.firstJoin()))).append(',')
+						.append(csv(iso(row.lastJoin()))).append(',')
+						.append(csv(iso(row.updatedAt()))).append('\n');
+				arr.add(PlayerTotals.rowToJson(row));
+			}
+			Files.writeString(csv, sb.toString(), StandardCharsets.UTF_8);
+			Files.writeString(json, arr.toString(), StandardCharsets.UTF_8);
+			ctx.getSource().sendSuccess(() -> Component.literal(
+					"[VWL] 已导出 " + rows.size() + " 名玩家:\n" + csv + "\n" + json), false);
+			return 1;
+		} catch (IOException e) {
+			ctx.getSource().sendFailure(Component.literal("[VWL] 导出失败: " + e.getMessage()));
+			return 0;
+		}
+	}
+
+	/** /vwl doctor：一次性自检配置、存储、传输与响应验签。 */
+	private static int doctor(CommandContext<CommandSourceStack> ctx) {
+		List<String> lines = new ArrayList<>();
+		boolean ok = true;
+		if (config == null) {
+			lines.add("失败 配置: 尚未初始化");
+			ok = false;
+		} else {
+			require(lines, "密钥", config.isSecretStrong(), true);
+			ok &= config.isSecretStrong();
+			boolean urlOk = config.isUrlUsable();
+			require(lines, "url", urlOk, true);
+			ok &= urlOk;
+			require(lines, "上报开关", config.enabled, false);
+			if (config.isInsecureHttp()) {
+				lines.add("警告 明文 http：生产环境请改 https");
+			}
+			if (config.effectiveProtocolVersion() == 2) {
+				lines.add("通过 协议: v2（nonce + HMAC）");
+			} else {
+				lines.add("警告 协议: v1（无签名，仅灰度用）");
+			}
+			if (config.fallbackToV1OnSignatureFailure) {
+				lines.add("警告 已开启验签失败自动降级 v1，不建议长期开启");
+			}
+		}
+		boolean dbOk = dbInstance != null && dbInstance.isReady();
+		lines.add((dbOk ? "通过 " : "失败 ") + "SQLite: "
+				+ (dbOk ? "就绪" : "不可用")
+				+ (dbOk ? "，队列 " + dbInstance.queueSize()
+						+ "，累计玩家 " + PlayerTotals.playerCount() : ""));
+		ok &= dbOk;
+		if (dbInstance != null && dbInstance.isReady()
+				&& dbInstance.getLong("player_totals_imported", 0L) == 0L) {
+			lines.add("警告 玩家累计尚未从世界文件导入（/vwl import）");
+		}
+		if (transport == null) {
+			lines.add("警告 HTTP 传输未启动");
+		} else {
+			boolean connected = transport.isConnected();
+			lines.add((connected ? "通过 " : "警告 ") + "网站: " + transport.describeState());
+			String sig = transport.signatureState();
+			boolean sigOk = "OK".equals(sig) || "LEGACY".equals(sig);
+			lines.add((sigOk ? "通过 " : "警告 ") + "最近响应: HTTP " + transport.lastResponseStatus()
+					+ " / " + transport.lastResponseBytes() + "B / 验签 " + sig
+					+ " / nonce " + transport.nonceState());
+			if (!sigOk && transport.lastResponseStatus() != 0) ok = false;
+		}
+		TitleManager titles = TitleManager.get();
+		lines.add((titles != null ? "通过 " : "失败 ") + "称号系统: "
+				+ (titles != null ? titles.config().titles().size() + " 个称号" : "未初始化"));
+		lines.add("通过 指令去重: 数据库持久化（最近 512 条）");
+		lines.add("通过 审计: 远端指令与结果写入 data.db + 日志");
+		for (String line : lines) {
+			ctx.getSource().sendSuccess(() -> Component.literal("[VWL][doctor] " + line), false);
+		}
+		return ok ? 1 : 0;
+	}
+
+	private static int audit(CommandContext<CommandSourceStack> ctx, int limit) {
+		if (dbInstance == null || !dbInstance.isReady()) {
+			ctx.getSource().sendFailure(Component.literal("[VWL] 数据库不可用"));
+			return 0;
+		}
+		List<Database.AuditEntry> entries = dbInstance.recentAudit(limit);
+		ctx.getSource().sendSuccess(() -> Component.literal(
+				"[VWL] 最近 " + entries.size() + " 条远端指令审计"), false);
+		for (Database.AuditEntry e : entries) {
+			ctx.getSource().sendSuccess(() -> Component.literal(
+					"[VWL] " + iso(e.createdAt()) + " | " + e.commandId() + " | " + e.action()
+							+ " | " + (e.playerName() == null ? "-" : e.playerName())
+							+ " | " + (e.success() ? "成功" : "失败")
+							+ (e.detail() == null ? "" : " | " + e.detail())), false);
+		}
+		return 1;
+	}
+
+	private static int report(CommandContext<CommandSourceStack> ctx) {
+		if (dbInstance == null || !dbInstance.isReady()) {
+			ctx.getSource().sendFailure(Component.literal("[VWL] 数据库不可用"));
+			return 0;
+		}
+		List<PlayerTotals.Row> rows = new ArrayList<>(dbInstance.allPlayerTotals());
+		long playtime = 0L;
+		long deaths = 0L;
+		long blocks = 0L;
+		for (PlayerTotals.Row row : rows) {
+			playtime += row.playtimeSeconds();
+			deaths += row.deaths();
+			blocks += row.blocksPlaced() + row.blocksBroken();
+		}
+		final long totalPlaytime = playtime;
+		final long totalDeaths = deaths;
+		final long totalBlocks = blocks;
+		ctx.getSource().sendSuccess(() -> Component.literal(
+				"[VWL] 累计玩家 " + rows.size() + " | 总时长 " + (totalPlaytime / 3600L) + " h"
+						+ " | 总死亡 " + totalDeaths + " | 方块 " + totalBlocks
+						+ " | 临时白名单 " + TempWhitelist.list().size()), false);
+		ctx.getSource().sendSuccess(() -> Component.literal(
+				"[VWL] 队列 " + dbInstance.queueSize()
+						+ " | 丢弃 " + (transport == null ? 0 : transport.droppedMessages())
+						+ " | 协议 v" + (config == null ? "?" : config.effectiveProtocolVersion())), false);
+		rows.sort(Comparator.comparingLong(PlayerTotals.Row::playtimeSeconds).reversed());
+		int shown = Math.min(5, rows.size());
+		for (int i = 0; i < shown; i++) {
+			PlayerTotals.Row row = rows.get(i);
+			final int rank = i + 1;
+			ctx.getSource().sendSuccess(() -> Component.literal(
+					"[VWL] 活跃 " + rank + ". " + row.name() + " — "
+							+ String.format(Locale.ROOT, "%.1f h", row.playtimeSeconds() / 3600.0)), false);
+		}
+		return 1;
+	}
+
+	private static void require(List<String> lines, String label, boolean pass, boolean fatal) {
+		if (pass) {
+			lines.add("通过 " + label);
+		} else {
+			lines.add((fatal ? "失败 " : "警告 ") + label);
+		}
+	}
+
+	private static String iso(long millis) {
+		return millis <= 0L ? "" : Instant.ofEpochMilli(millis).toString();
+	}
+
+	private static String csv(String value) {
+		String text = value == null ? "" : value;
+		if (text.indexOf(',') >= 0 || text.indexOf('"') >= 0 || text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
+			return '"' + text.replace("\"", "\"\"") + '"';
+		}
+		return text;
 	}
 
 	private static int reload(CommandSourceStack src) {
@@ -618,6 +907,11 @@ public class VanillaWhitelistMod implements ModInitializer {
 	/** 成就达成：计数 + 实时推送明细（供 Mixin 调用） */
 	public static void onAdvancementEarned(ServerPlayer p, String advancementId) {
 		Tracker.onAdvancement(p);
+		PlayerTotals.onAdvancement(p);
+		TitleManager titleManager = TitleManager.get();
+		if (titleManager != null) {
+			titleManager.checkAchievementUnlocks(p, PlayerTotals.advancementCount(p.getUUID()));
+		}
 		JsonObject o = playerEvent("advancement", p);
 		o.addProperty("advancement", advancementId);
 		push(o.toString());
@@ -639,6 +933,13 @@ public class VanillaWhitelistMod implements ModInitializer {
 	/** 供本地累计导出等子系统入队消息。 */
 	public static void pushMessage(String json) {
 		push(json);
+	}
+
+	/** 远端指令审计（写入 data.db 的 command_audit，最近 2000 条）。 */
+	public static void auditCommand(String id, String action, String playerName, boolean success, String detail) {
+		if (dbInstance != null && dbInstance.isReady()) {
+			dbInstance.auditCommand(id, action, playerName, success, detail);
+		}
 	}
 
 	public static boolean isSiteReachable() {

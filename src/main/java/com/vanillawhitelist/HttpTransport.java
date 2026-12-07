@@ -6,8 +6,10 @@ import com.google.gson.JsonParser;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -46,6 +48,7 @@ public class HttpTransport implements Transport {
 	private static final int MAX_COMMANDS_PER_RESPONSE = 50;
 	/** 响应体大小上限（字节），超出则整份忽略 */
 	private static final int MAX_RESPONSE_BYTES = 1_048_576;
+	private static final int REQUEST_TIMEOUT_SECONDS = 15;
 	/** 已执行指令 id 的 LRU 容量 */
 	private static final int SEEN_COMMAND_LIMIT = 512;
 	private static final String SIGNATURE_HEADER = "X-VWL-Signature";
@@ -108,7 +111,17 @@ public class HttpTransport implements Transport {
 		});
 	}
 
-	public void setDatabase(Database database) { this.db = database; }
+	public void setDatabase(Database database) {
+		this.db = database;
+		if (database != null && database.isReady()) {
+			synchronized (seenCommands) {
+				seenCommands.clear();
+				for (String id : database.loadSeenCommands(SEEN_COMMAND_LIMIT)) {
+					seenCommands.put(id, Boolean.TRUE);
+				}
+			}
+		}
+	}
 
 	@Override
 	public void start() {
@@ -147,8 +160,10 @@ public class HttpTransport implements Transport {
 		running = false;
 		scheduler.shutdownNow();
 		try {
-			if (!scheduler.awaitTermination(3, TimeUnit.SECONDS)) {
-				VanillaWhitelistMod.LOGGER.warn("[VWL] HTTP 线程未能在 3 秒内退出，可能有少量消息未能落库");
+			// 等满一个请求超时：HTTP 线程可能正卡在 connect/send，提前关库会让它在途批次丢失
+			if (!scheduler.awaitTermination(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+				VanillaWhitelistMod.LOGGER.warn("[VWL] HTTP 线程未能在 {} 秒内退出，可能有少量消息未能落库",
+						REQUEST_TIMEOUT_SECONDS);
 			}
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
@@ -226,15 +241,21 @@ public class HttpTransport implements Transport {
 			body.add("messages", arr);
 
 			HttpRequest req = HttpRequest.newBuilder(URI.create(config.url.trim()))
-					.timeout(Duration.ofSeconds(15))
+					.timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
 					.header("Content-Type", "application/json; charset=utf-8")
 					.header("User-Agent", "VanillaWhitelist/" + VanillaWhitelistMod.implVersion())
 					.POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
 					.build();
-			HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+			HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
 			lastResponseStatus = resp.statusCode();
-			String respBody = resp.body();
-			lastResponseBytes = respBody == null ? 0 : respBody.getBytes(StandardCharsets.UTF_8).length;
+			byte[] raw;
+			try (InputStream in = resp.body()) {
+				// 只读上限 + 1 字节：超过上限立即停止，避免恶意/故障站点把内存打高
+				raw = in.readNBytes(MAX_RESPONSE_BYTES + 1);
+			}
+			boolean tooLarge = raw.length > MAX_RESPONSE_BYTES;
+			lastResponseBytes = raw.length;
+			String respBody = tooLarge ? null : new String(raw, StandardCharsets.UTF_8);
 
 			if (resp.statusCode() / 100 == 2) {
 				lastSuccessAt = System.currentTimeMillis();
@@ -246,7 +267,7 @@ public class HttpTransport implements Transport {
 				for (Database.Queued row : dbRows) delivered.add(row.id());
 				Database d2 = db;
 				if (d2 != null && d2.isReady()) d2.deleteMessages(delivered);
-				handleCommands(resp, nonce);
+				handleCommands(resp.headers(), respBody, tooLarge, nonce);
 				return;
 			}
 			String reason = "HTTP " + resp.statusCode();
@@ -318,24 +339,23 @@ public class HttpTransport implements Transport {
 	 *
 	 * <p>v2：必须通过 HMAC + nonce 校验；v1：兼容旧站点的无签名响应（仅灰度用）。</p>
 	 */
-	private void handleCommands(HttpResponse<String> resp, String requestNonce) {
+	private void handleCommands(HttpHeaders headers, String body, boolean tooLarge, String requestNonce) {
 		if (config.effectiveProtocolVersion() <= 1) {
-			handleLegacyCommands(resp.body());
+			handleLegacyCommands(body, tooLarge);
 			return;
 		}
-		String body = resp.body();
+		if (tooLarge) {
+			signatureState = "TOO_LARGE";
+			nonceState = "N/A";
+			VanillaWhitelistMod.LOGGER.warn("[VWL] 网站响应超过 {} 字节，已忽略其中的指令", MAX_RESPONSE_BYTES);
+			return;
+		}
 		if (body == null || body.isBlank()) {
 			signatureState = "EMPTY";
 			nonceState = "N/A";
 			return;
 		}
-		if (lastResponseBytes > MAX_RESPONSE_BYTES) {
-			signatureState = "TOO_LARGE";
-			nonceState = "N/A";
-			VanillaWhitelistMod.LOGGER.warn("[VWL] 网站响应过大（{} 字节），已忽略其中的指令", lastResponseBytes);
-			return;
-		}
-		String signature = resp.headers().firstValue(SIGNATURE_HEADER).orElse(null);
+		String signature = headers.firstValue(SIGNATURE_HEADER).orElse(null);
 		if (signature == null) {
 			authFailure("UNSIGNED", "响应头缺少 " + SIGNATURE_HEADER, false);
 			return;
@@ -371,7 +391,7 @@ public class HttpTransport implements Transport {
 	}
 
 	/** v1 旧协议：响应无签名，直接解析 commands；只建议灰度期使用。 */
-	private void handleLegacyCommands(String body) {
+	private void handleLegacyCommands(String body, boolean tooLarge) {
 		signatureState = "LEGACY";
 		nonceState = "LEGACY";
 		signatureFailures = 0;
@@ -379,11 +399,11 @@ public class HttpTransport implements Transport {
 			legacyWarningLogged = true;
 			VanillaWhitelistMod.LOGGER.warn("[VWL] 当前为协议 v1：下行指令没有 nonce/签名，仅建议灰度期使用");
 		}
-		if (body == null || body.isBlank()) return;
-		if (lastResponseBytes > MAX_RESPONSE_BYTES) {
-			VanillaWhitelistMod.LOGGER.warn("[VWL] 网站响应过大（{} 字节），已忽略其中的指令", lastResponseBytes);
+		if (tooLarge) {
+			VanillaWhitelistMod.LOGGER.warn("[VWL] 网站响应超过 {} 字节，已忽略其中的指令", MAX_RESPONSE_BYTES);
 			return;
 		}
+		if (body == null || body.isBlank()) return;
 		try {
 			executeCommands(JsonParser.parseString(body).getAsJsonObject());
 		} catch (Exception ignored) {
@@ -407,10 +427,10 @@ public class HttpTransport implements Transport {
 				VanillaWhitelistMod.LOGGER.warn("[VWL] 收到缺少 id 的指令，已忽略");
 				continue;
 			}
-			synchronized (seenCommands) {
-				if (seenCommands.containsKey(id)) continue;
-				seenCommands.put(id, Boolean.TRUE);
-			}
+			if (!markSeen(id)) continue;
+			String type = command.has("type") && !command.get("type").isJsonNull()
+					? command.get("type").getAsString() : "unknown";
+			VanillaWhitelistMod.LOGGER.info("[VWL][audit] 执行远端指令 id={} type={}", id, type);
 			try {
 				handler.handleCommand(command.toString());
 				executed++;
@@ -418,6 +438,24 @@ public class HttpTransport implements Transport {
 				VanillaWhitelistMod.LOGGER.debug("[VWL] 指令处理异常: {}", e.toString());
 			}
 		}
+	}
+
+	/** 先查内存，再落库；数据库不可用时退回内存去重。 */
+	private boolean markSeen(String id) {
+		synchronized (seenCommands) {
+			if (seenCommands.containsKey(id)) return false;
+		}
+		Database d = db;
+		if (d != null && d.isReady() && !d.markCommandSeen(id)) {
+			synchronized (seenCommands) {
+				seenCommands.put(id, Boolean.TRUE);
+			}
+			return false;
+		}
+		synchronized (seenCommands) {
+			seenCommands.put(id, Boolean.TRUE);
+		}
+		return true;
 	}
 
 	/**

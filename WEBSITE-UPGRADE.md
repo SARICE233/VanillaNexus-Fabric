@@ -145,7 +145,19 @@ res.end(raw);
 - `id` 必填且唯一；服务器按 `id` 去重（内存 LRU 512，重启后清空）。
 - 玩家名限制：3–16 位，只允许字母、数字、下划线。
 - 执行结果不会写在 HTTP 响应里，而是作为下一条 `whitelist_result` 随下一次 POST 回传。
-- 常见错误码：`PLAYER_NAME_EMPTY`、`PLAYER_NAME_INVALID_LENGTH`、`PLAYER_NAME_INVALID_CHARS`、`NOT_WHITELISTED`、`WHITELIST_DISABLED`、`ALREADY_WHITELISTED`、`INTERNAL_ERROR`、`PROFILE_LOOKUP_FAILED`。
+- 常见错误码：`PLAYER_NAME_EMPTY`、`PLAYER_NAME_INVALID_LENGTH`、`PLAYER_NAME_INVALID_CHARS`、`NOT_WHITELISTED`、`WHITELIST_DISABLED`、`ALREADY_WHITELISTED`、`INTERNAL_ERROR`、`PROFILE_LOOKUP_FAILED`、`INVALID_DURATION`。
+
+### 1.7 临时白名单（新增）
+
+```json
+{ "id": "temp-1", "type": "whitelist_add_temp", "player_name": "Steve", "duration_seconds": 86400 }
+```
+
+- 也接受 `expires_at`（毫秒时间戳），二选一。
+- 有效期 60 秒 ~ 365 天，超出返回 `INVALID_DURATION`。
+- 服务器每 30 秒检查一次，到期自动移除；同一玩家再次下发会续期。
+- 结果 `action = whitelist_add_temp`，格式与 `whitelist_result` 一致。
+- 网站需要“试用/活动临时放行”时可直接用这个，不再自己记录到期时间。
 
 ---
 
@@ -228,6 +240,48 @@ res.end(raw);
 
 - `playtime_seconds / deaths / kills / distance_walked / advancements`：原版全历史。
 - `blocks_placed / blocks_broken`：自模组安装起计数。
+
+### 2.3 网站落库示例（MySQL/MariaDB）
+
+`player_totals_snapshot` 目前只记日志就不会改站点数据；要让恢复真正生效，至少需要一张表 + 幂等 upsert：
+
+```sql
+CREATE TABLE IF NOT EXISTS vwl_player_totals (
+  uuid VARCHAR(36) PRIMARY KEY,
+  name VARCHAR(32),
+  first_join VARCHAR(32),
+  last_join VARCHAR(32),
+  playtime_seconds BIGINT NOT NULL DEFAULT 0,
+  deaths BIGINT NOT NULL DEFAULT 0,
+  kills BIGINT NOT NULL DEFAULT 0,
+  blocks_placed BIGINT NOT NULL DEFAULT 0,
+  blocks_broken BIGINT NOT NULL DEFAULT 0,
+  distance_walked DOUBLE NOT NULL DEFAULT 0,
+  advancements BIGINT NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL DEFAULT 0
+);
+
+INSERT INTO vwl_player_totals
+  (uuid, name, first_join, last_join, playtime_seconds, deaths, kills,
+   blocks_placed, blocks_broken, distance_walked, advancements, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON DUPLICATE KEY UPDATE
+  name = IF(VALUES(last_join) >= last_join, VALUES(name), name),
+  first_join = IF(first_join = '', VALUES(first_join), first_join),
+  last_join = GREATEST(last_join, VALUES(last_join)),
+  playtime_seconds = GREATEST(playtime_seconds, VALUES(playtime_seconds)),
+  deaths = GREATEST(deaths, VALUES(deaths)),
+  kills = GREATEST(kills, VALUES(kills)),
+  blocks_placed = GREATEST(blocks_placed, VALUES(blocks_placed)),
+  blocks_broken = GREATEST(blocks_broken, VALUES(blocks_broken)),
+  distance_walked = GREATEST(distance_walked, VALUES(distance_walked)),
+  advancements = GREATEST(advancements, VALUES(advancements)),
+  updated_at = GREATEST(updated_at, VALUES(updated_at));
+```
+
+- 按 `snapshot_id` 收齐所有页后逐行 upsert；重复页是幂等的。
+- 实时 `player_stats_batch` 继续维护现有玩家表；恢复快照只用于重建基线。
+- 快照字段是累积值，使用 `GREATEST` 防止旧快照把新数据改小。
 
 ---
 

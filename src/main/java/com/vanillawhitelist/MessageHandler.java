@@ -56,8 +56,127 @@ public class MessageHandler {
 		switch (type) {
 			case "whitelist_add" -> whitelist(msg, true);
 			case "whitelist_remove" -> whitelist(msg, false);
+			case "whitelist_add_temp" -> whitelistTemp(msg);
 			case "player_data_request" -> requestPlayerData(msg);
 			default -> { }
+		}
+	}
+
+	/** 网站下发临时白名单（到期自动移除）。 */
+	private void whitelistTemp(JsonObject msg) {
+		String id = str(msg, "id");
+		String name = str(msg, "player_name");
+		String action = "whitelist_add_temp";
+		MinecraftServer srv = server;
+		if (srv == null) {
+			result(id, action, false, name, "INTERNAL_ERROR");
+			return;
+		}
+		String nameError = validatePlayerName(name);
+		if (nameError != null) {
+			result(id, action, false, name, nameError);
+			return;
+		}
+		long now = System.currentTimeMillis();
+		long expiresAt;
+		try {
+			if (msg.has("expires_at") && !msg.get("expires_at").isJsonNull()) {
+				expiresAt = msg.get("expires_at").getAsLong();
+			} else {
+				long seconds = msg.has("duration_seconds") && !msg.get("duration_seconds").isJsonNull()
+						? msg.get("duration_seconds").getAsLong() : 86_400L;
+				expiresAt = now + seconds * 1000L;
+			}
+		} catch (RuntimeException e) {
+			result(id, action, false, name, "INVALID_DURATION");
+			return;
+		}
+		long min = now + 60_000L;
+		long max = now + 365L * 24L * 3600_000L;
+		if (expiresAt < min || expiresAt > max) {
+			result(id, action, false, name, "INVALID_DURATION");
+			return;
+		}
+		String source = str(msg, "source");
+		if (source == null || source.isBlank()) source = "remote";
+		final long expiry = expiresAt;
+		final String origin = source;
+		srv.execute(() -> addTempWhitelistAsync(srv, name, expiry, origin,
+				(error, resolved) -> result(id, action, error == null, resolved, error)));
+	}
+
+	/**
+	 * 临时白名单的核心实现：已有临时记录则续期；否则先加白，再记录到期时间。
+	 * 结果回调在服务端线程执行。
+	 */
+	public static void addTempWhitelistAsync(MinecraftServer srv, String name, long expiresAt,
+											 String source, WhitelistCallback callback) {
+		String nameError = validatePlayerName(name);
+		if (nameError != null) {
+			callback.done(nameError, name);
+			return;
+		}
+		TempWhitelist.Entry existing = TempWhitelist.get(name);
+		if (existing != null) {
+			if (TempWhitelist.add(name, existing.uuid(), expiresAt, source)) {
+				callback.done(null, name);
+			} else {
+				callback.done("INTERNAL_ERROR", name);
+			}
+			return;
+		}
+		applyWhitelistAsync(srv, name, true, (error, resolved) -> {
+			if (error != null) {
+				callback.done(error, resolved);
+				return;
+			}
+			String uuid = whitelistUuid(srv, name);
+			if (!TempWhitelist.add(name, uuid, expiresAt, source)) {
+				// 加白成功但到期记录没写进去：回滚，避免变成永久白名单
+				removeWhitelistIfMatches(srv, name, uuid, (rollbackError, ignored) -> { });
+				callback.done("INTERNAL_ERROR", name);
+				return;
+			}
+			callback.done(null, resolved);
+		});
+	}
+
+	/** 临时白名单到期移除：仅当 UUID 仍与记录一致时才移除。 */
+	public static void removeWhitelistIfMatches(MinecraftServer srv, String name, String uuid,
+												WhitelistCallback callback) {
+		if (srv == null) {
+			callback.done("INTERNAL_ERROR", name);
+			return;
+		}
+		try {
+			UserWhiteList wl = srv.getPlayerList().getWhiteList();
+			UserWhiteListEntry existing = findByName(wl, name);
+			if (existing == null) {
+				callback.done(null, name);
+				return;
+			}
+			NameAndId user = existing.getUser();
+			if (uuid != null && user != null && user.id() != null
+					&& !uuid.equals(user.id().toString())) {
+				callback.done("UUID_MISMATCH", name);
+				return;
+			}
+			wl.remove(existing);
+			wl.save();
+			callback.done(null, name);
+		} catch (Exception e) {
+			VanillaWhitelistMod.LOGGER.error("[VWL] 移除临时白名单失败", e);
+			callback.done("INTERNAL_ERROR", name);
+		}
+	}
+
+	private static String whitelistUuid(MinecraftServer srv, String name) {
+		try {
+			UserWhiteListEntry entry = findByName(srv.getPlayerList().getWhiteList(), name);
+			if (entry == null || entry.getUser() == null || entry.getUser().id() == null) return null;
+			return entry.getUser().id().toString();
+		} catch (Exception e) {
+			return null;
 		}
 	}
 
@@ -82,6 +201,9 @@ public class MessageHandler {
 	}
 
 	private void playerDataAck(String id, boolean ok, String error, int players, int pages) {
+		VanillaWhitelistMod.LOGGER.info("[VWL][audit] 结果 id={} action=player_data_request success={} players={} pages={} error={}",
+				id, ok, players, pages, error);
+		VanillaWhitelistMod.auditCommand(id, "player_data_request", null, ok, error);
 		JsonObject ack = new JsonObject();
 		ack.addProperty("type", "player_data_ack");
 		if (id != null) ack.addProperty("id", id);
@@ -245,6 +367,9 @@ public class MessageHandler {
 
 	/** 指令结果入待发队列，随下一次 POST 回传网站 */
 	private void result(String id, String action, boolean success, String name, String error) {
+		VanillaWhitelistMod.LOGGER.info("[VWL][audit] 结果 id={} action={} success={} player={} error={}",
+				id, action, success, name, error);
+		VanillaWhitelistMod.auditCommand(id, action, name, success, error);
 		JsonObject o = new JsonObject();
 		o.addProperty("type", "whitelist_result");
 		if (id != null) o.addProperty("id", id);

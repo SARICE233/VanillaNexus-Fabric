@@ -524,9 +524,46 @@ public final class TitleManager {
         return total;
     }
 
-    /** 阈值解锁：凡是需求物品与本次贡献物品相同、且累计量达标的称号，自动解锁。 */
-    private void checkRequirementUnlocks(UUID uuid, String itemId, long total) {
+    /**
+     * 成就商店：按玩家当前可见成就数自动解锁 source=achievement 的称号。
+     * 由登录与成就事件调用；total 小于 0 表示尚未统计。
+     */
+    public void checkAchievementUnlocks(ServerPlayer player, long total) {
+        if (player == null || total < 0L) {
+            return;
+        }
         TitleConfig current = config;
+        if (current == null) {
+            return;
+        }
+        boolean changed = false;
+        for (TitleConfig.Entry entry : current.titles()) {
+            if (entry == null || !entry.enabled()) {
+                continue;
+            }
+            if (!TitleDefaults.SOURCE_ACHIEVEMENT.equalsIgnoreCase(entry.source())) {
+                continue;
+            }
+            ItemRequirement requirement = entry.requirement();
+            if (requirement == null || total < requirement.count()) {
+                continue;
+            }
+            if (isOwned(player.getUUID(), entry.id())) {
+                continue;
+            }
+            if (unlock(player.getUUID(), entry.id())) {
+                changed = true;
+                LOGGER.info("[title] {} 的成就数达到 {}，自动解锁 {}", player.getName().getString(),
+                        total, entry.id());
+            }
+        }
+        if (changed) {
+            refresh(player);
+        }
+    }
+
+    /** 阈值解锁：凡是需求物品与本次贡献物品相同、且累计量达标的称号，自动解锁。 */
+    private void checkRequirementUnlocks(UUID uuid, String itemId, long total) {        TitleConfig current = config;
         if (current == null || total <= 0L) {
             return;
         }

@@ -21,12 +21,23 @@
 
 - **上行**：`server_stats` / `world_stats` / `player_stats_batch` / `player_advancements` /
   `player_event` / `performance_alert` / `whitelist_result`。
-- **下行**：`whitelist_add` / `whitelist_remove`，包在响应的 `commands` 数组里。
+- **下行**：`whitelist_add` / `whitelist_remove` / `whitelist_add_temp` / `player_data_request`，
+  包在响应的 `commands` 数组里。
 - **传输安全**：接收端必须是 `https://`。`http://` 默认被拒绝，只有显式设置
   `"allowInsecureHttp": true` 才放行（仅限本机回环/可信内网，启动时会打警告）。
 
-## 2. 上报信封
+### 1.1 临时白名单
 
+```json
+{ "id": "temp-1", "type": "whitelist_add_temp", "player_name": "Steve", "duration_seconds": 86400 }
+```
+
+- 也接受 `expires_at`（毫秒时间戳）；`duration_seconds` 与 `expires_at` 只能给一个。
+- 有效期限制：60 秒 ~ 365 天，超出返回 `whitelist_result.error = INVALID_DURATION`。
+- 服务器记录到期时间；每 30 秒检查一次，到期后仅当白名单 UUID 仍与记录一致才移除。
+- 结果 `action = whitelist_add_temp`，字段与其它白名单结果一致；同一玩家再次下发会续期。
+
+## 2. 上报信封
 ```json
 {
   "type": "ingest",
@@ -101,7 +112,8 @@ X-VWL-Signature: <hex(HMAC-SHA256(secret, 响应体原始字节))>
 - `whitelist_result` 字段：`id` / `action` / `success` / `player_name` / `error`。
   错误码：`PLAYER_NAME_EMPTY` / `PLAYER_NAME_INVALID_LENGTH` / `PLAYER_NAME_INVALID_CHARS` /
   `NOT_WHITELISTED` / `WHITELIST_DISABLED` / `ALREADY_WHITELISTED` / `INTERNAL_ERROR` /
-  `PROFILE_LOOKUP_FAILED`（正版服务器无法从 Mojang 解析该名字，未写入白名单）。
+  `PROFILE_LOOKUP_FAILED`（正版服务器无法从 Mojang 解析该名字，未写入白名单）/
+  `INVALID_DURATION`（临时白名单有效期不在 60 秒~365 天）。
 
 ## 5. 与 WS 版的消息差异
 

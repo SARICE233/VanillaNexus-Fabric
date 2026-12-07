@@ -145,6 +145,93 @@
       },
       "source": "mineral_shop",
       "enabled": true
+    },
+    {
+      "id": "novice",
+      "displayName": "初出茅庐",
+      "rawText": "初出茅庐",
+      "glitch": false,
+      "glitchGlyphs": 0,
+      "style": {
+        "palette": [
+          "#66BB6A",
+          "#B9F6CA",
+          "#00897B"
+        ],
+        "mode": "gradient",
+        "speed": 22
+      },
+      "buffs": [
+        {
+          "effectId": "minecraft:speed",
+          "amplifier": 0,
+          "durationTicks": 600
+        }
+      ],
+      "requirement": {
+        "itemId": "minecraft:air",
+        "count": 10
+      },
+      "source": "achievement",
+      "enabled": true
+    },
+    {
+      "id": "explorer",
+      "displayName": "探险家",
+      "rawText": "探险家",
+      "glitch": false,
+      "glitchGlyphs": 0,
+      "style": {
+        "palette": [
+          "#29B6F6",
+          "#B3E5FC",
+          "#0277BD"
+        ],
+        "mode": "wave",
+        "speed": 26
+      },
+      "buffs": [
+        {
+          "effectId": "minecraft:night_vision",
+          "amplifier": 0,
+          "durationTicks": 600
+        }
+      ],
+      "requirement": {
+        "itemId": "minecraft:air",
+        "count": 50
+      },
+      "source": "achievement",
+      "enabled": true
+    },
+    {
+      "id": "achievement_hunter",
+      "displayName": "成就猎人",
+      "rawText": "成就猎人",
+      "glitch": false,
+      "glitchGlyphs": 0,
+      "style": {
+        "palette": [
+          "#FFD54F",
+          "#FFF8E1",
+          "#FF6F00"
+        ],
+        "mode": "rainbow",
+        "speed": 18
+      },
+      "buffs": [
+        {
+          "effectId": "minecraft:health_boost",
+          "amplifier": 1,
+          "durationTicks": 600
+        }
+      ],
+      "requirement": {
+        "itemId": "minecraft:air",
+        "count": 100
+      },
+      "source": "achievement",
+      "enabled": true
     }
   ],
   "thresholds": {
@@ -167,6 +254,18 @@
     "nether_lord": {
       "itemId": "minecraft:netherite_scrap",
       "count": 999
+    },
+    "novice": {
+      "itemId": "minecraft:air",
+      "count": 10
+    },
+    "explorer": {
+      "itemId": "minecraft:air",
+      "count": 50
+    },
+    "achievement_hunter": {
+      "itemId": "minecraft:air",
+      "count": 100
     }
   },
   "org": {

@@ -9,8 +9,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** SQLite 持久化。表结构与 Paper 版保持一致：kv_store + message_queue */
 public class Database {
@@ -82,6 +85,13 @@ public class Database {
 					+ "blocks_broken INTEGER NOT NULL DEFAULT 0, distance_cm INTEGER NOT NULL DEFAULT 0,"
 					+ "advancements INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)");
 			st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_totals_playtime ON player_totals(playtime_seconds DESC)");
+			st.executeUpdate("CREATE TABLE IF NOT EXISTS command_seen (command_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)");
+			st.executeUpdate("CREATE TABLE IF NOT EXISTS temp_whitelist ("
+					+ "name TEXT PRIMARY KEY, uuid TEXT, expires_at INTEGER NOT NULL,"
+					+ "created_at INTEGER NOT NULL, source TEXT)");
+			st.executeUpdate("CREATE TABLE IF NOT EXISTS command_audit ("
+					+ "id INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT, action TEXT,"
+					+ "player_name TEXT, success INTEGER NOT NULL, detail TEXT, created_at INTEGER NOT NULL)");
 		}
 	}
 
@@ -112,6 +122,26 @@ public class Database {
 				VanillaWhitelistMod.LOGGER.debug("[VWL] setLong 失败: {}", e.toString());
 			}
 		}
+	}
+
+	/** 一次读出所有 player_* 计数键，供离线导入时批量合并，避免每名玩家查 4 次库 */
+	public Map<String, Long> allPlayerLongs() {
+		Map<String, Long> out = new HashMap<>();
+		synchronized (lock) {
+			if (conn == null) return out;
+			try (Statement st = conn.createStatement();
+				 ResultSet rs = st.executeQuery("SELECT key, value FROM kv_store WHERE key LIKE 'player_%'")) {
+				while (rs.next()) {
+					try {
+						out.put(rs.getString(1), Long.parseLong(rs.getString(2)));
+					} catch (NumberFormatException ignored) {
+					}
+				}
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 读取玩家计数失败: {}", e.toString());
+			}
+		}
+		return out;
 	}
 
 	public long incrementLong(String key, long delta) {
@@ -336,5 +366,192 @@ public class Database {
 			} catch (Exception ignored) { }
 			return 0;
 		}
+	}
+
+	// ---------------------------------------------------------------- 指令去重（跨重启）
+
+	/**
+	 * 记录一条已执行的远端指令 id。
+	 *
+	 * @return true 表示首次出现；false 表示重复（应忽略）
+	 */
+	public boolean markCommandSeen(String commandId) {
+		if (commandId == null || commandId.isBlank()) return false;
+		synchronized (lock) {
+			if (conn == null) return true; // 无持久化时退回内存去重
+			try (PreparedStatement ps = conn.prepareStatement(
+					"INSERT OR IGNORE INTO command_seen(command_id, seen_at) VALUES(?, ?)")) {
+				ps.setString(1, commandId);
+				ps.setLong(2, System.currentTimeMillis());
+				if (ps.executeUpdate() == 0) return false;
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 指令去重写入失败: {}", e.toString());
+				return true;
+			}
+			try (Statement st = conn.createStatement()) {
+				st.executeUpdate("DELETE FROM command_seen WHERE command_id NOT IN"
+						+ " (SELECT command_id FROM command_seen ORDER BY seen_at DESC LIMIT 512)");
+			} catch (Exception ignored) {
+			}
+			return true;
+		}
+	}
+
+	/** 启动时恢复最近执行过的指令 id。 */
+	public Set<String> loadSeenCommands(int limit) {
+		Set<String> out = new LinkedHashSet<>();
+		synchronized (lock) {
+			if (conn == null) return out;
+			try (PreparedStatement ps = conn.prepareStatement(
+					"SELECT command_id FROM command_seen ORDER BY seen_at DESC LIMIT ?")) {
+				ps.setInt(1, Math.max(1, limit));
+				try (ResultSet rs = ps.executeQuery()) {
+					while (rs.next()) out.add(rs.getString(1));
+				}
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 读取指令去重失败: {}", e.toString());
+			}
+		}
+		return out;
+	}
+
+	// ---------------------------------------------------------------- 临时白名单
+
+	public boolean upsertTempWhitelist(TempWhitelist.Entry entry) {
+		if (entry == null || entry.name() == null) return false;
+		synchronized (lock) {
+			if (conn == null) return false;
+			try (PreparedStatement ps = conn.prepareStatement(
+					"INSERT INTO temp_whitelist(name, uuid, expires_at, created_at, source) VALUES(?, ?, ?, ?, ?)"
+							+ " ON CONFLICT(name) DO UPDATE SET uuid = excluded.uuid,"
+							+ " expires_at = excluded.expires_at, source = excluded.source")) {
+				ps.setString(1, entry.name());
+				ps.setString(2, entry.uuid());
+				ps.setLong(3, entry.expiresAt());
+				ps.setLong(4, entry.createdAt());
+				ps.setString(5, entry.source());
+				return ps.executeUpdate() > 0;
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 写入临时白名单失败: {}", e.toString());
+				return false;
+			}
+		}
+	}
+
+	public void deleteTempWhitelist(String name) {
+		synchronized (lock) {
+			if (conn == null || name == null) return;
+			try (PreparedStatement ps = conn.prepareStatement("DELETE FROM temp_whitelist WHERE name = ?")) {
+				ps.setString(1, name);
+				ps.executeUpdate();
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 删除临时白名单失败: {}", e.toString());
+			}
+		}
+	}
+
+	public TempWhitelist.Entry tempWhitelist(String name) {
+		synchronized (lock) {
+			if (conn == null || name == null) return null;
+			try (PreparedStatement ps = conn.prepareStatement(
+					"SELECT name, uuid, expires_at, created_at, source FROM temp_whitelist WHERE name = ?")) {
+				ps.setString(1, name);
+				try (ResultSet rs = ps.executeQuery()) {
+					if (rs.next()) return readTempWhitelist(rs);
+				}
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 读取临时白名单失败: {}", e.toString());
+			}
+		}
+		return null;
+	}
+
+	public List<TempWhitelist.Entry> tempWhitelistAll() {
+		List<TempWhitelist.Entry> out = new ArrayList<>();
+		synchronized (lock) {
+			if (conn == null) return out;
+			try (Statement st = conn.createStatement();
+				 ResultSet rs = st.executeQuery(
+						 "SELECT name, uuid, expires_at, created_at, source FROM temp_whitelist ORDER BY expires_at ASC")) {
+				while (rs.next()) out.add(readTempWhitelist(rs));
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 读取临时白名单列表失败: {}", e.toString());
+			}
+		}
+		return out;
+	}
+
+	public List<TempWhitelist.Entry> expiredTempWhitelist(long now) {
+		List<TempWhitelist.Entry> out = new ArrayList<>();
+		synchronized (lock) {
+			if (conn == null) return out;
+			try (PreparedStatement ps = conn.prepareStatement(
+					"SELECT name, uuid, expires_at, created_at, source FROM temp_whitelist WHERE expires_at <= ?")) {
+				ps.setLong(1, now);
+				try (ResultSet rs = ps.executeQuery()) {
+					while (rs.next()) out.add(readTempWhitelist(rs));
+				}
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 读取到期白名单失败: {}", e.toString());
+			}
+		}
+		return out;
+	}
+
+	private static TempWhitelist.Entry readTempWhitelist(ResultSet rs) throws SQLException {
+		return new TempWhitelist.Entry(rs.getString(1), rs.getString(2), rs.getLong(3),
+				rs.getLong(4), rs.getString(5));
+	}
+
+	// ---------------------------------------------------------------- 指令审计
+
+	public record AuditEntry(String commandId, String action, String playerName,
+							 boolean success, String detail, long createdAt) {
+	}
+
+	public void auditCommand(String commandId, String action, String playerName, boolean success, String detail) {
+		synchronized (lock) {
+			if (conn == null) return;
+			try (PreparedStatement ps = conn.prepareStatement(
+					"INSERT INTO command_audit(command_id, action, player_name, success, detail, created_at)"
+							+ " VALUES(?, ?, ?, ?, ?, ?)")) {
+				ps.setString(1, commandId);
+				ps.setString(2, action);
+				ps.setString(3, playerName);
+				ps.setInt(4, success ? 1 : 0);
+				ps.setString(5, detail);
+				ps.setLong(6, System.currentTimeMillis());
+				ps.executeUpdate();
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 审计写入失败: {}", e.toString());
+				return;
+			}
+			try (Statement st = conn.createStatement()) {
+				st.executeUpdate("DELETE FROM command_audit WHERE id NOT IN"
+						+ " (SELECT id FROM command_audit ORDER BY id DESC LIMIT 2000)");
+			} catch (Exception ignored) {
+			}
+		}
+	}
+
+	public List<AuditEntry> recentAudit(int limit) {
+		List<AuditEntry> out = new ArrayList<>();
+		synchronized (lock) {
+			if (conn == null) return out;
+			try (PreparedStatement ps = conn.prepareStatement(
+					"SELECT command_id, action, player_name, success, detail, created_at"
+							+ " FROM command_audit ORDER BY id DESC LIMIT ?")) {
+				ps.setInt(1, Math.max(1, limit));
+				try (ResultSet rs = ps.executeQuery()) {
+					while (rs.next()) {
+						out.add(new AuditEntry(rs.getString(1), rs.getString(2), rs.getString(3),
+								rs.getInt(4) != 0, rs.getString(5), rs.getLong(6)));
+					}
+				}
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 读取审计失败: {}", e.toString());
+			}
+		}
+		return out;
 	}
 }

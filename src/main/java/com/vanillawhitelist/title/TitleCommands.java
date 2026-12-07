@@ -5,6 +5,7 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.vanillawhitelist.ClientUi;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
@@ -20,6 +21,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * {@code /playertitle} 命令树：内置 gui / list / equip / unlock / reload，
@@ -98,6 +100,7 @@ public final class TitleCommands {
                 .executes(TitleCommands::help)
                 .then(Commands.literal(SUB_GUI).executes(TitleCommands::gui))
                 .then(Commands.literal(SUB_LIST).executes(TitleCommands::list))
+                .then(Commands.literal("random").executes(TitleCommands::random))
                 .then(Commands.literal(SUB_EQUIP)
                         .then(Commands.argument(ARG_TITLE, StringArgumentType.word())
                                 .executes(TitleCommands::equip)))
@@ -172,6 +175,7 @@ public final class TitleCommands {
         List<String> names = new ArrayList<>();
         names.add(SUB_GUI);
         names.add(SUB_LIST);
+        names.add("random");
         names.add(SUB_EQUIP + " <id>");
         names.add(SUB_UNLOCK + " <id>");
         names.add(SUB_RELOAD);
@@ -196,6 +200,9 @@ public final class TitleCommands {
         if (player == null) {
             src.sendFailure(Component.literal("[称号] 该子命令只能由玩家执行"));
             return 0;
+        }
+        if (ClientUi.openTitles(player)) {
+            return 1;
         }
         if (TitleHooks.openGui(player)) {
             return 1;
@@ -242,6 +249,40 @@ public final class TitleCommands {
         if (total > shownCount) {
             src.sendSuccess(() -> Component.literal("[称号] 还有 " + (total - shownCount) + " 个未展示，请用 GUI 查看"), false);
         }
+        return 1;
+    }
+
+    /** 从已解锁且在配置中启用的称号里随机佩戴一个。 */
+    static int random(CommandContext<CommandSourceStack> ctx) {
+        CommandSourceStack src = ctx.getSource();
+        ServerPlayer player = player(src);
+        if (player == null) {
+            src.sendFailure(Component.literal("[称号] 该子命令只能由玩家执行"));
+            return 0;
+        }
+        TitleManager manager = TitleManager.get();
+        if (manager == null) {
+            src.sendFailure(Component.literal("[称号] 称号系统尚未初始化"));
+            return 0;
+        }
+        List<String> candidates = new ArrayList<>();
+        for (String id : manager.getOwned(player.getUUID())) {
+            TitleConfig.Entry entry = manager.config().findTitle(id).orElse(null);
+            if (entry != null && entry.enabled()) {
+                candidates.add(entry.id());
+            }
+        }
+        if (candidates.isEmpty()) {
+            src.sendFailure(Component.literal("[称号] 没有可佩戴的称号"));
+            return 0;
+        }
+        String pick = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
+        if (!manager.equip(player.getUUID(), pick)) {
+            src.sendFailure(Component.literal("[称号] 佩戴失败，请稍后再试"));
+            return 0;
+        }
+        String name = manager.config().findTitle(pick).map(TitleConfig.Entry::displayName).orElse(pick);
+        src.sendSuccess(() -> Component.literal("[称号] 随机佩戴: " + name), true);
         return 1;
     }
 
