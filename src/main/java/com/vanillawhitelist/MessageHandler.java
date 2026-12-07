@@ -10,13 +10,30 @@ import net.minecraft.server.players.UserWhiteList;
 import net.minecraft.server.players.UserWhiteListEntry;
 
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 处理网站下发的指令（HTTP 模式：指令来自上报响应的 commands 数组）。
- * 指令结果不直接回复，而是 push 进待发队列，随下一次 POST 回传——
- * 上界是 pollIntervalSeconds，对白名单操作来说足够。
+ * 指令结果不直接回复，而是 push 进待发队列，随下一次 POST 回传。
+ *
+ * <p>白名单写入必须在服务端线程执行；Mojang 档案解析是阻塞网络调用，放到独立
+ * 守护线程，解析完成后再切回服务端线程落库——避免远程加白把 tick 卡住。</p>
  */
 public class MessageHandler {
+
+	private static final ExecutorService PROFILE_LOOKUP = Executors.newSingleThreadExecutor(r -> {
+		Thread t = new Thread(r, "VWL-ProfileLookup");
+		t.setDaemon(true);
+		return t;
+	});
+
+	/** 异步白名单操作的结果回调；error 为 null 表示成功 */
+	public interface WhitelistCallback {
+		void done(String error, String playerName);
+	}
+
 	private final VwlConfig config;
 	private volatile MinecraftServer server;
 	private volatile Transport transport;
@@ -39,8 +56,44 @@ public class MessageHandler {
 		switch (type) {
 			case "whitelist_add" -> whitelist(msg, true);
 			case "whitelist_remove" -> whitelist(msg, false);
+			case "player_data_request" -> requestPlayerData(msg);
 			default -> { }
 		}
+	}
+
+	/** 网站请求全量玩家累计（远端数据丢失后的恢复入口）。 */
+	private void requestPlayerData(JsonObject msg) {
+		String id = str(msg, "id");
+		MinecraftServer srv = server;
+		if (srv == null) {
+			playerDataAck(id, false, "INTERNAL_ERROR", 0, 0);
+			return;
+		}
+		try {
+			// 导出前先刷新在线玩家，保证快照包含当前会话的数据
+			srv.execute(() -> {
+				PlayerTotals.snapshotOnline(srv);
+				PlayerTotals.exportSnapshot(id, (ok, players, pages, error) ->
+						playerDataAck(id, ok, error, players, pages));
+			});
+		} catch (Exception e) {
+			playerDataAck(id, false, "INTERNAL_ERROR", 0, 0);
+		}
+	}
+
+	private void playerDataAck(String id, boolean ok, String error, int players, int pages) {
+		JsonObject ack = new JsonObject();
+		ack.addProperty("type", "player_data_ack");
+		if (id != null) ack.addProperty("id", id);
+		ack.addProperty("success", ok);
+		if (ok) {
+			ack.addProperty("players", players);
+			ack.addProperty("pages", pages);
+		} else if (error != null) {
+			ack.addProperty("error", error);
+		}
+		Transport t = transport;
+		if (t != null) t.push(ack.toString());
 	}
 
 	private void whitelist(JsonObject msg, boolean add) {
@@ -57,64 +110,120 @@ public class MessageHandler {
 			result(id, action, false, name, nameError);
 			return;
 		}
-		srv.execute(() -> {
-			try {
-				UserWhiteList wl = srv.getPlayerList().getWhiteList();
-				UserWhiteListEntry existing = findByName(wl, name);
-				if (!add) {
-					if (existing == null) {
-						result(id, action, false, name, "NOT_WHITELISTED");
-						return;
-					}
-					wl.remove(existing);
-					wl.save();
-					VanillaWhitelistMod.LOGGER.info("[VWL] 白名单移除成功: {}", name);
-					result(id, action, true, name, null);
-					return;
-				}
-				if (!srv.getPlayerList().isUsingWhitelist()) {
-					result(id, action, false, name, "WHITELIST_DISABLED");
-					return;
-				}
-				if (existing != null) {
-					result(id, action, false, name, "ALREADY_WHITELISTED");
-					return;
-				}
-				wl.add(new UserWhiteListEntry(resolve(srv, name)));
-				wl.save();
-				VanillaWhitelistMod.LOGGER.info("[VWL] 白名单添加成功: {}", name);
-				result(id, action, true, name, null);
-			} catch (Exception e) {
-				VanillaWhitelistMod.LOGGER.error("[VWL] 白名单操作异常", e);
-				result(id, action, false, name, "INTERNAL_ERROR");
-			}
-		});
+		try {
+			srv.execute(() -> applyWhitelistAsync(srv, name, add, (error, resolved) ->
+					result(id, action, error == null, resolved != null ? resolved : name, error)));
+		} catch (Exception e) {
+			result(id, action, false, name, "INTERNAL_ERROR");
+		}
 	}
 
 	/**
-	 * 供游戏内命令调用：执行白名单操作。
-	 * 必须在服务端线程调用。@return 错误码；成功返回 null
+	 * 在服务端线程发起一次白名单操作。
+	 * 在线玩家与离线模式服务器立即完成；正版服务器对离线玩家做异步档案解析。
 	 */
-	public static String applyWhitelist(MinecraftServer srv, String name, boolean add) {
+	public static void applyWhitelistAsync(MinecraftServer srv, String name, boolean add, WhitelistCallback callback) {
 		String nameError = validatePlayerName(name);
-		if (nameError != null) return nameError;
+		if (nameError != null) {
+			callback.done(nameError, name);
+			return;
+		}
+		UserWhiteList wl;
 		try {
-			UserWhiteList wl = srv.getPlayerList().getWhiteList();
-			UserWhiteListEntry existing = findByName(wl, name);
-			if (!add) {
-				if (existing == null) return "NOT_WHITELISTED";
+			wl = srv.getPlayerList().getWhiteList();
+		} catch (Exception e) {
+			callback.done("INTERNAL_ERROR", name);
+			return;
+		}
+		UserWhiteListEntry existing = findByName(wl, name);
+		if (!add) {
+			if (existing == null) {
+				callback.done("NOT_WHITELISTED", name);
+				return;
+			}
+			try {
 				wl.remove(existing);
 				wl.save();
-				return null;
+				VanillaWhitelistMod.LOGGER.info("[VWL] 白名单移除成功: {}", name);
+				callback.done(null, name);
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.error("[VWL] 白名单操作异常", e);
+				callback.done("INTERNAL_ERROR", name);
 			}
-			if (!srv.getPlayerList().isUsingWhitelist()) return "WHITELIST_DISABLED";
-			if (existing != null) return "ALREADY_WHITELISTED";
-			wl.add(new UserWhiteListEntry(resolve(srv, name)));
+			return;
+		}
+		if (!srv.getPlayerList().isUsingWhitelist()) {
+			callback.done("WHITELIST_DISABLED", name);
+			return;
+		}
+		if (existing != null) {
+			callback.done("ALREADY_WHITELISTED", name);
+			return;
+		}
+		ServerPlayer online = srv.getPlayerList().getPlayerByName(name);
+		if (online != null) {
+			addEntry(srv, wl, new NameAndId(online.getGameProfile()), name, callback);
+			return;
+		}
+		if (!srv.usesAuthentication()) {
+			addEntry(srv, wl, NameAndId.createOffline(name), name, callback);
+			return;
+		}
+		CompletableFuture.supplyAsync(() -> fetchProfile(srv, name), PROFILE_LOOKUP)
+				.whenComplete((profile, error) -> {
+					try {
+						srv.execute(() -> completeAdd(srv, name, profile, error, callback));
+					} catch (Exception e) {
+						callback.done("INTERNAL_ERROR", name);
+					}
+				});
+	}
+
+	private static void completeAdd(MinecraftServer srv, String name, GameProfile profile,
+									Throwable error, WhitelistCallback callback) {
+		if (error != null || profile == null) {
+			VanillaWhitelistMod.LOGGER.warn("[VWL] 无法解析玩家档案: {}（{}）", name,
+					error == null ? "未找到" : error.toString());
+			callback.done("PROFILE_LOOKUP_FAILED", name);
+			return;
+		}
+		UserWhiteList wl = srv.getPlayerList().getWhiteList();
+		UserWhiteListEntry again = findByName(wl, name);
+		if (again != null) {
+			callback.done("ALREADY_WHITELISTED", name);
+			return;
+		}
+		if (!srv.getPlayerList().isUsingWhitelist()) {
+			callback.done("WHITELIST_DISABLED", name);
+			return;
+		}
+		addEntry(srv, wl, new NameAndId(profile), name, callback);
+	}
+
+	private static void addEntry(MinecraftServer srv, UserWhiteList wl, NameAndId user,
+								 String name, WhitelistCallback callback) {
+		try {
+			if (!srv.getPlayerList().isUsingWhitelist()) {
+				callback.done("WHITELIST_DISABLED", name);
+				return;
+			}
+			wl.add(new UserWhiteListEntry(user));
 			wl.save();
-			return null;
+			VanillaWhitelistMod.LOGGER.info("[VWL] 白名单添加成功: {}", name);
+			callback.done(null, user.name() != null ? user.name() : name);
 		} catch (Exception e) {
 			VanillaWhitelistMod.LOGGER.error("[VWL] 白名单操作异常", e);
-			return "INTERNAL_ERROR";
+			callback.done("INTERNAL_ERROR", name);
+		}
+	}
+
+	private static GameProfile fetchProfile(MinecraftServer srv, String name) {
+		try {
+			Optional<GameProfile> fetched = srv.services().profileResolver().fetchByName(name);
+			return fetched.orElse(null);
+		} catch (Exception e) {
+			VanillaWhitelistMod.LOGGER.debug("[VWL] 解析玩家资料失败: {}", e.toString());
+			return null;
 		}
 	}
 
@@ -134,19 +243,6 @@ public class MessageHandler {
 		return null;
 	}
 
-	/** 解析玩家资料：优先在线玩家，其次 Mojang 档案解析，最后离线档案兜底 */
-	private static NameAndId resolve(MinecraftServer srv, String name) {
-		try {
-			ServerPlayer online = srv.getPlayerList().getPlayerByName(name);
-			if (online != null) return new NameAndId(online.getGameProfile());
-			Optional<GameProfile> fetched = srv.services().profileResolver().fetchByName(name);
-			if (fetched.isPresent()) return new NameAndId(fetched.get());
-		} catch (Exception e) {
-			VanillaWhitelistMod.LOGGER.debug("[VWL] 解析玩家资料失败: {}", e.toString());
-		}
-		return NameAndId.createOffline(name);
-	}
-
 	/** 指令结果入待发队列，随下一次 POST 回传网站 */
 	private void result(String id, String action, boolean success, String name, String error) {
 		JsonObject o = new JsonObject();
@@ -163,4 +259,7 @@ public class MessageHandler {
 	private static String str(JsonObject o, String key) {
 		return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsString() : null;
 	}
+
+	/** 保留给后台任务读取的配置（当前未使用，避免未读字段告警） */
+	VwlConfig configRef() { return config; }
 }

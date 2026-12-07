@@ -18,7 +18,8 @@ public class VanillaWhitelistMixin {
 	private void vwl$onBlockPlaced(BlockPlaceContext ctx, CallbackInfoReturnable<InteractionResult> cir) {
 		InteractionResult result = cir.getReturnValue();
 		if (result == null || !result.consumesAction()) return;
-		if (ctx.getPlayer() instanceof ServerPlayer sp) {
+		if (ctx.getPlayer() instanceof ServerPlayer sp
+				&& !com.vanillawhitelist.FakePlayers.excluded(com.vanillawhitelist.VanillaWhitelistMod.config(), sp)) {
 			Tracker.onBlockPlace(sp, StatsCollector.dimensionName(sp.level().dimension().identifier()));
 		}
 	}

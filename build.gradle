@@ -35,6 +35,11 @@ dependencies {
 
 	// SQLite 持久化（打进嵌套 jar，随模组分发）
 	include(implementation("org.xerial:sqlite-jdbc:3.46.0.0"))
+
+	// 纯逻辑层单元测试（title.logic 包不依赖 Minecraft，可直接跑 JVM 测试）
+	testImplementation platform('org.junit:junit-bom:5.11.4')
+	testImplementation 'org.junit.jupiter:junit-jupiter'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 processResources {
@@ -51,6 +56,17 @@ processResources {
 
 tasks.withType(JavaCompile).configureEach {
 	it.options.release = 21
+}
+
+// JUnit 5（Jupiter）单测：src/test/java 下 title.logic 的纯逻辑测试
+tasks.named('test', Test) {
+	useJUnitPlatform()
+	testLogging {
+		events "passed", "skipped", "failed"
+	}
+	// 失败时也让报告落在 build/test-results/test
+	reports.junitXml.required = true
+	reports.html.required = true
 }
 
 java {

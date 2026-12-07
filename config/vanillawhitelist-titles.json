@@ -1,0 +1,196 @@
+{
+  "version": 1,
+  "titles": [
+    {
+      "id": "magnet_king",
+      "displayName": "万磁王",
+      "rawText": "万磁王",
+      "glitch": false,
+      "glitchGlyphs": 0,
+      "style": {
+        "palette": [
+          "#B71C1C",
+          "#FF5252",
+          "#7C4DFF"
+        ],
+        "mode": "gradient",
+        "speed": 24
+      },
+      "buffs": [
+        {
+          "effectId": "minecraft:strength",
+          "amplifier": 0,
+          "durationTicks": 600
+        }
+      ],
+      "requirement": {
+        "itemId": "minecraft:iron_ingot",
+        "count": 9999
+      },
+      "source": "mineral_shop",
+      "enabled": true
+    },
+    {
+      "id": "shining_wanglaowu",
+      "displayName": "闪耀的王老五",
+      "rawText": "闪耀的王老五",
+      "glitch": false,
+      "glitchGlyphs": 0,
+      "style": {
+        "palette": [
+          "#00E5FF",
+          "#B2EBF2",
+          "#00B0FF"
+        ],
+        "mode": "wave",
+        "speed": 30
+      },
+      "buffs": [
+        {
+          "effectId": "minecraft:speed",
+          "amplifier": 0,
+          "durationTicks": 600
+        }
+      ],
+      "requirement": {
+        "itemId": "minecraft:diamond",
+        "count": 9999
+      },
+      "source": "mineral_shop",
+      "enabled": true
+    },
+    {
+      "id": "wtu_gold",
+      "displayName": "WTU土豪金",
+      "rawText": "WTU土豪金",
+      "glitch": false,
+      "glitchGlyphs": 0,
+      "style": {
+        "palette": [
+          "#FFD700",
+          "#FFF8E1",
+          "#FFAB00"
+        ],
+        "mode": "rainbow",
+        "speed": 20
+      },
+      "buffs": [
+        {
+          "effectId": "minecraft:haste",
+          "amplifier": 1,
+          "durationTicks": 600
+        }
+      ],
+      "requirement": {
+        "itemId": "minecraft:gold_ingot",
+        "count": 9999
+      },
+      "source": "mineral_shop",
+      "enabled": true
+    },
+    {
+      "id": "copper_fetish",
+      "displayName": "我有炼铜癖！",
+      "rawText": "我有炼铜癖！",
+      "glitch": false,
+      "glitchGlyphs": 0,
+      "style": {
+        "palette": [
+          "#D84315",
+          "#FFAB91",
+          "#BF360C"
+        ],
+        "mode": "gradient",
+        "speed": 28
+      },
+      "buffs": [
+        {
+          "effectId": "minecraft:regeneration",
+          "amplifier": 0,
+          "durationTicks": 400
+        }
+      ],
+      "requirement": {
+        "itemId": "minecraft:copper_ingot",
+        "count": 9999
+      },
+      "source": "mineral_shop",
+      "enabled": true
+    },
+    {
+      "id": "nether_lord",
+      "displayName": "下界统御",
+      "rawText": "下界统御",
+      "glitch": true,
+      "glitchGlyphs": 3,
+      "style": {
+        "palette": [
+          "#8E24AA",
+          "#FF6D00",
+          "#212121"
+        ],
+        "mode": "glitch",
+        "speed": 16
+      },
+      "buffs": [
+        {
+          "effectId": "minecraft:fire_resistance",
+          "amplifier": 0,
+          "durationTicks": 1200
+        }
+      ],
+      "requirement": {
+        "itemId": "minecraft:netherite_scrap",
+        "count": 999
+      },
+      "source": "mineral_shop",
+      "enabled": true
+    }
+  ],
+  "thresholds": {
+    "magnet_king": {
+      "itemId": "minecraft:iron_ingot",
+      "count": 9999
+    },
+    "shining_wanglaowu": {
+      "itemId": "minecraft:diamond",
+      "count": 9999
+    },
+    "wtu_gold": {
+      "itemId": "minecraft:gold_ingot",
+      "count": 9999
+    },
+    "copper_fetish": {
+      "itemId": "minecraft:copper_ingot",
+      "count": 9999
+    },
+    "nether_lord": {
+      "itemId": "minecraft:netherite_scrap",
+      "count": 999
+    }
+  },
+  "org": {
+    "enabled": true,
+    "format": "[{org}-{player}]",
+    "maxLength": 32
+  },
+  "shop": {
+    "enabled": true,
+    "warehouseTitle": "仓库",
+    "mineralShopTitle": "矿物商店",
+    "achievementShopTitle": "成就商店",
+    "pageSize": 27,
+    "refreshTicks": 20
+  },
+  "lock": {
+    "consoleOnly": true,
+    "fuzhu": {
+      "enabled": true,
+      "description": "辅助锁：控制台下发的辅助特权（飞行/建造辅助等），仅控制台可授予与撤销"
+    },
+    "pain": {
+      "enabled": true,
+      "description": "痛苦锁：控制台下发的惩罚特权（黑暗/减速等），仅控制台可授予与撤销"
+    }
+  }
+}

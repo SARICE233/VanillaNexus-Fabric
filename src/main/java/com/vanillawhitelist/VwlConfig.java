@@ -17,9 +17,28 @@ public class VwlConfig {
 	/** 网站接收端地址，如 https://example.com/vwl/ingest（PHP 虚拟主机也可以） */
 	public String url = "";
 
+	/**
+	 * 是否允许 http:// 明文接收端。
+	 * 默认拒绝：下行指令会改变白名单，明文链路等于把服务器入口交给中间人。
+	 * 只有在本机回环或完全可信的内网调试时才应打开。
+	 */
+	public boolean allowInsecureHttp = false;
+
 	public String secret = "change-me-to-a-random-string";
 	public boolean enabled = true;
 	public String serverId = "main";
+
+	/**
+	 * 上报协议版本：2 = v2（nonce + 响应 HMAC，默认），1 = v1 旧版（无签名，仅灰度用）。
+	 * 其它值按 2 处理。
+	 */
+	public int protocolVersion = 2;
+
+	/**
+	 * v2 连续验签失败时是否临时降级为 v1。
+	 * 默认关闭；打开会在网站签名故障时牺牲下行安全性换取指令可用。
+	 */
+	public boolean fallbackToV1OnSignatureFailure = false;
 	/** 是否把假人模组的合成玩家（Chunkloader 假人、Carpet 假人等 ServerPlayer 子类）排除出统计与事件 */
 	public boolean excludeFakePlayers = true;
 	/** 修复假人影响睡觉比例：跳夜人数计算排除假人（SleepStatus 注入，假人不睡却占分母） */
@@ -59,11 +78,22 @@ public class VwlConfig {
 				&& secret.length() >= 16;
 	}
 
-	/** @return url 是否已配置且带主机名 */
+	/** @return url 是否已配置且带主机名，且满足传输安全要求 */
 	public boolean isUrlUsable() {
 		if (url == null || url.isBlank()) return false;
 		String s = url.trim();
-		return s.startsWith("http://") || s.startsWith("https://");
+		if (s.startsWith("https://")) return true;
+		return allowInsecureHttp && s.startsWith("http://");
+	}
+
+	/** @return 实际生效的协议版本：只接受 1 或 2，其它值按 2 处理 */
+	public int effectiveProtocolVersion() {
+		return protocolVersion == 1 ? 1 : 2;
+	}
+
+	/** @return 是否为明文 http 接收端（用于启动时告警） */
+	public boolean isInsecureHttp() {
+		return url != null && url.trim().startsWith("http://");
 	}
 
 	/**
@@ -94,6 +124,12 @@ public class VwlConfig {
 					VwlConfig loaded = GSON.fromJson(r, VwlConfig.class);
 					if (loaded != null) {
 						cfg = loaded;
+						if (cfg.protocolVersion != 1 && cfg.protocolVersion != 2) {
+							VanillaWhitelistMod.LOGGER.warn(
+									"[VWL] protocolVersion={} 非法（只接受 1 或 2），本次按 2 处理",
+									cfg.protocolVersion);
+							cfg.protocolVersion = 2;
+						}
 					}
 				}
 			} else {

@@ -20,6 +20,8 @@ public class AdvancementMixin {
 	@Inject(method = "award", at = @At("RETURN"))
 	private void vwl$onAward(AdvancementHolder holder, String criterion, CallbackInfoReturnable<Boolean> cir) {
 		if (Boolean.TRUE.equals(cir.getReturnValue()) && player != null
+				// 配方解锁型进度没有 display，既不是玩家看到的"成就"，也不应推送事件
+				&& holder.value().display().isPresent()
 				// 假人不算成就（Chunkloader 等合成玩家）
 				&& !FakePlayers.excluded(VanillaWhitelistMod.config(), player)) {
 			VanillaWhitelistMod.onAdvancementEarned(player, holder.id().toString());

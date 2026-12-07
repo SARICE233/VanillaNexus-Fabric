@@ -123,6 +123,9 @@ public class StatsCollector {
 		// 提示网站端：本消息里的累计字段都是「自模组安装起」的单调计数器，
 		// 不是开服以来的历史总量。网站应自行对相邻两次消息做差值累加，不要直接当历史总量展示
 		o.addProperty("counter_scope", "since_mod_install");
+		// CHUNK_GENERATE 没有玩家上下文，无法区分真人探索与区块加载器假人；
+		// 这个字段提示网站端 chunks_generated 含假人，避免当成纯玩家探索量
+		o.addProperty("chunks_generated_scope", "world_total_includes_chunkloaders");
 		JsonArray worlds = new JsonArray();
 		for (ServerLevel level : server.getAllLevels()) {
 			Identifier id = level.dimension().identifier();

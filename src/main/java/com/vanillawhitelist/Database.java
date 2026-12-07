@@ -17,6 +17,10 @@ public class Database {
 	/** 消息队列上限，超出后丢弃最旧的 */
 	private static final int MAX_QUEUE = 1000;
 
+	/** 一条待投递消息（带行号，便于投递成功后再删除） */
+	public record Queued(long id, String message) {
+	}
+
 	private final Path file;
 	private final Object lock = new Object();
 	private Connection conn;
@@ -32,6 +36,13 @@ public class Database {
 				if (file.getParent() != null) Files.createDirectories(file.getParent());
 				Class.forName("org.sqlite.JDBC");
 				conn = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+				try (Statement st = conn.createStatement()) {
+					// 与 titles.db 保持一致：WAL + 忙等，避免 HTTP 线程与主线程互相 SQLITE_BUSY
+					st.execute("PRAGMA journal_mode=WAL");
+					st.execute("PRAGMA busy_timeout=5000");
+				} catch (SQLException ignored) {
+					// WAL 不可用时退回默认日志模式
+				}
 				createTables();
 				return true;
 			} catch (Throwable t) {
@@ -63,6 +74,14 @@ public class Database {
 			st.executeUpdate("CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
 			st.executeUpdate("CREATE TABLE IF NOT EXISTS message_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, message TEXT NOT NULL)");
 			st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_msg_created ON message_queue(created_at)");
+			st.executeUpdate("CREATE TABLE IF NOT EXISTS player_totals ("
+					+ "uuid TEXT PRIMARY KEY, name TEXT NOT NULL,"
+					+ "first_join INTEGER NOT NULL DEFAULT 0, last_join INTEGER NOT NULL DEFAULT 0,"
+					+ "playtime_seconds INTEGER NOT NULL DEFAULT 0, deaths INTEGER NOT NULL DEFAULT 0,"
+					+ "kills INTEGER NOT NULL DEFAULT 0, blocks_placed INTEGER NOT NULL DEFAULT 0,"
+					+ "blocks_broken INTEGER NOT NULL DEFAULT 0, distance_cm INTEGER NOT NULL DEFAULT 0,"
+					+ "advancements INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)");
+			st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_totals_playtime ON player_totals(playtime_seconds DESC)");
 		}
 	}
 
@@ -129,38 +148,90 @@ public class Database {
 		}
 	}
 
-	public void enqueueMessage(String json) {
+	/**
+	 * 批量入队（单事务）。超出上限时删除最旧的消息。
+	 *
+	 * @return 被丢弃的旧消息条数
+	 */
+	public int enqueueMessages(List<String> messages) {
+		if (messages == null || messages.isEmpty()) return 0;
 		synchronized (lock) {
-			if (conn == null) return;
-			try (PreparedStatement ps = conn.prepareStatement("INSERT INTO message_queue(created_at, message) VALUES(?, ?)")) {
-				ps.setLong(1, System.currentTimeMillis());
-				ps.setString(2, json);
-				ps.executeUpdate();
-				// 超出上限则删除最旧的
-				try (PreparedStatement del = conn.prepareStatement(
-						"DELETE FROM message_queue WHERE id NOT IN (SELECT id FROM message_queue ORDER BY id DESC LIMIT ?)")) {
-					del.setInt(1, MAX_QUEUE);
-					del.executeUpdate();
+			if (conn == null) return 0;
+			try {
+				boolean auto = conn.getAutoCommit();
+				conn.setAutoCommit(false);
+				try {
+					try (PreparedStatement ps = conn.prepareStatement(
+							"INSERT INTO message_queue(created_at, message) VALUES(?, ?)")) {
+						for (String json : messages) {
+							if (json == null) continue;
+							ps.setLong(1, System.currentTimeMillis());
+							ps.setString(2, json);
+							ps.addBatch();
+						}
+						ps.executeBatch();
+					}
+					int dropped;
+					try (PreparedStatement del = conn.prepareStatement(
+							"DELETE FROM message_queue WHERE id NOT IN (SELECT id FROM message_queue ORDER BY id DESC LIMIT ?)")) {
+						del.setInt(1, MAX_QUEUE);
+						dropped = del.executeUpdate();
+					}
+					conn.commit();
+					conn.setAutoCommit(auto);
+					return dropped;
+				} catch (Exception e) {
+					try { conn.rollback(); } catch (Exception ignored) { }
+					try { conn.setAutoCommit(auto); } catch (Exception ignored) { }
+					throw e;
 				}
 			} catch (Exception e) {
-				VanillaWhitelistMod.LOGGER.debug("[VWL] enqueue 失败: {}", e.toString());
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 批量入队失败: {}", e.toString());
+				return 0;
 			}
 		}
 	}
 
-	public List<String> dequeueAll() {
-		List<String> out = new ArrayList<>();
+	/** 读取全部待发消息（不删除；投递成功后再调用 {@link #deleteMessages}） */
+	public List<Queued> pollAll() {
+		List<Queued> out = new ArrayList<>();
 		synchronized (lock) {
 			if (conn == null) return out;
 			try (Statement st = conn.createStatement();
-				 ResultSet rs = st.executeQuery("SELECT message FROM message_queue ORDER BY id ASC")) {
-				while (rs.next()) out.add(rs.getString(1));
-				st.executeUpdate("DELETE FROM message_queue");
+				 ResultSet rs = st.executeQuery("SELECT id, message FROM message_queue ORDER BY id ASC")) {
+				while (rs.next()) out.add(new Queued(rs.getLong(1), rs.getString(2)));
 			} catch (Exception e) {
-				VanillaWhitelistMod.LOGGER.debug("[VWL] dequeue 失败: {}", e.toString());
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 读取队列失败: {}", e.toString());
 			}
 		}
 		return out;
+	}
+
+	/** 投递成功后删除对应行（单事务） */
+	public void deleteMessages(List<Long> ids) {
+		if (ids == null || ids.isEmpty()) return;
+		synchronized (lock) {
+			if (conn == null) return;
+			boolean auto = true;
+			try {
+				auto = conn.getAutoCommit();
+				conn.setAutoCommit(false);
+				try (PreparedStatement ps = conn.prepareStatement("DELETE FROM message_queue WHERE id = ?")) {
+					for (Long id : ids) {
+						if (id == null) continue;
+						ps.setLong(1, id);
+						ps.addBatch();
+					}
+					ps.executeBatch();
+				}
+				conn.commit();
+				conn.setAutoCommit(auto);
+			} catch (Exception e) {
+				try { conn.rollback(); } catch (Exception ignored) { }
+				try { conn.setAutoCommit(auto); } catch (Exception ignored) { }
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 删除已投递消息失败: {}", e.toString());
+			}
+		}
 	}
 
 	public int queueSize() {
@@ -168,6 +239,99 @@ public class Database {
 			if (conn == null) return 0;
 			try (Statement st = conn.createStatement();
 				 ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM message_queue")) {
+				if (rs.next()) return rs.getInt(1);
+			} catch (Exception ignored) { }
+			return 0;
+		}
+	}
+
+	// ---------------------------------------------------------------- 玩家累计数据
+
+	/**
+	 * 批量写入玩家累计数据（单事务）。冲突时取两者的较大值，
+	 * 保证导入旧存档不会把模组运行期已经累计的数据改小。
+	 */
+	public void upsertPlayerTotals(List<PlayerTotals.Row> rows) {
+		if (rows == null || rows.isEmpty()) return;
+		synchronized (lock) {
+			if (conn == null) return;
+			boolean auto = true;
+			try {
+				auto = conn.getAutoCommit();
+				conn.setAutoCommit(false);
+				try (PreparedStatement ps = conn.prepareStatement(
+						"INSERT INTO player_totals(uuid, name, first_join, last_join, playtime_seconds,"
+								+ " deaths, kills, blocks_placed, blocks_broken, distance_cm, advancements, updated_at)"
+								+ " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+								+ " ON CONFLICT(uuid) DO UPDATE SET"
+								+ " name = CASE WHEN excluded.name <> '' AND excluded.name <> 'unknown'"
+								+ "   AND excluded.last_join >= player_totals.last_join"
+								+ "   THEN excluded.name ELSE player_totals.name END,"
+								+ " first_join = CASE WHEN player_totals.first_join = 0 THEN excluded.first_join"
+								+ "   ELSE player_totals.first_join END,"
+								+ " last_join = MAX(player_totals.last_join, excluded.last_join),"
+								+ " playtime_seconds = MAX(player_totals.playtime_seconds, excluded.playtime_seconds),"
+								+ " deaths = MAX(player_totals.deaths, excluded.deaths),"
+								+ " kills = MAX(player_totals.kills, excluded.kills),"
+								+ " blocks_placed = MAX(player_totals.blocks_placed, excluded.blocks_placed),"
+								+ " blocks_broken = MAX(player_totals.blocks_broken, excluded.blocks_broken),"
+								+ " distance_cm = MAX(player_totals.distance_cm, excluded.distance_cm),"
+								+ " advancements = MAX(player_totals.advancements, excluded.advancements),"
+								+ " updated_at = MAX(player_totals.updated_at, excluded.updated_at)")) {
+					for (PlayerTotals.Row row : rows) {
+						if (row == null || row.uuid() == null) continue;
+						ps.setString(1, row.uuid());
+						ps.setString(2, row.name() == null ? "unknown" : row.name());
+						ps.setLong(3, row.firstJoin());
+						ps.setLong(4, row.lastJoin());
+						ps.setLong(5, row.playtimeSeconds());
+						ps.setLong(6, row.deaths());
+						ps.setLong(7, row.kills());
+						ps.setLong(8, row.blocksPlaced());
+						ps.setLong(9, row.blocksBroken());
+						ps.setLong(10, row.distanceCm());
+						ps.setLong(11, row.advancements());
+						ps.setLong(12, row.updatedAt());
+						ps.addBatch();
+					}
+					ps.executeBatch();
+				}
+				conn.commit();
+				conn.setAutoCommit(auto);
+			} catch (Exception e) {
+				try { conn.rollback(); } catch (Exception ignored) { }
+				try { conn.setAutoCommit(auto); } catch (Exception ignored) { }
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 写入玩家累计失败: {}", e.toString());
+			}
+		}
+	}
+
+	public List<PlayerTotals.Row> allPlayerTotals() {
+		List<PlayerTotals.Row> out = new ArrayList<>();
+		synchronized (lock) {
+			if (conn == null) return out;
+			try (Statement st = conn.createStatement();
+				 ResultSet rs = st.executeQuery(
+						 "SELECT uuid, name, first_join, last_join, playtime_seconds, deaths, kills,"
+								 + " blocks_placed, blocks_broken, distance_cm, advancements, updated_at"
+								 + " FROM player_totals ORDER BY playtime_seconds DESC, uuid ASC")) {
+				while (rs.next()) {
+					out.add(new PlayerTotals.Row(rs.getString(1), rs.getString(2), rs.getLong(3),
+							rs.getLong(4), rs.getLong(5), rs.getLong(6), rs.getLong(7),
+							rs.getLong(8), rs.getLong(9), rs.getLong(10), rs.getLong(11), rs.getLong(12)));
+				}
+			} catch (Exception e) {
+				VanillaWhitelistMod.LOGGER.debug("[VWL] 读取玩家累计失败: {}", e.toString());
+			}
+		}
+		return out;
+	}
+
+	public int countPlayerTotals() {
+		synchronized (lock) {
+			if (conn == null) return 0;
+			try (Statement st = conn.createStatement();
+				 ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM player_totals")) {
 				if (rs.next()) return rs.getInt(1);
 			} catch (Exception ignored) { }
 			return 0;

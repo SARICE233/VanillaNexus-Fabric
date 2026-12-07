@@ -5,7 +5,8 @@
 	"mixins": [
 		"SleepStatusMixin",
 		"VanillaWhitelistMixin",
-		"AdvancementMixin"
+		"AdvancementMixin",
+		"TitleDisplayMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

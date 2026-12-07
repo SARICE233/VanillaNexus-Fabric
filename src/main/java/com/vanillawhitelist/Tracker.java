@@ -120,15 +120,15 @@ public class Tracker {
 		add("total_advancements", 1L);
 	}
 
-	/** 维度变化检测，返回新维度；无变化返回 null */
-	public static String checkDimensionChange(ServerPlayer p) {
-		String now = StatsCollector.dimensionName(p.level().dimension().identifier());
-		String prev = LAST_DIM.put(p.getUUID(), now);
-		return (prev != null && !prev.equals(now)) ? now : null;
+	/** 一次维度切换的完整信息（from/to 必须在同一时刻取到，不能事后回读 LAST_DIM） */
+	public record DimensionChange(String from, String to) {
 	}
 
-	public static String previousDimension(ServerPlayer p) {
-		return LAST_DIM.getOrDefault(p.getUUID(), "overworld");
+	/** 维度变化检测；无变化返回 null */
+	public static DimensionChange checkDimensionChange(ServerPlayer p) {
+		String now = StatsCollector.dimensionName(p.level().dimension().identifier());
+		String prev = LAST_DIM.put(p.getUUID(), now);
+		return (prev != null && !prev.equals(now)) ? new DimensionChange(prev, now) : null;
 	}
 
 	// ---------- 读取 ----------
@@ -136,6 +136,27 @@ public class Tracker {
 	public static long blocksPlaced(UUID id) { return total(pkey(id, "blocks_placed")); }
 	public static long blocksBroken(UUID id) { return total(pkey(id, "blocks_broken")); }
 	public static long advancements(UUID id) { return total(pkey(id, "advancements")); }
+
+	/** 含当前在线会话的方块放置数（定时快照用；flush 之前也能拿到最新值） */
+	public static long liveBlocksPlaced(UUID id) {
+		long[] s = SESSION.get(id);
+		return total(pkey(id, "blocks_placed")) + (s == null ? 0L : s[0]);
+	}
+
+	/** 含当前在线会话的方块破坏数 */
+	public static long liveBlocksBroken(UUID id) {
+		long[] s = SESSION.get(id);
+		return total(pkey(id, "blocks_broken")) + (s == null ? 0L : s[1]);
+	}
+
+	/** 含当前在线会话的成就事件数（模组口径，自安装起） */
+	public static long liveAdvancements(UUID id) {
+		long[] s = SESSION.get(id);
+		return total(pkey(id, "advancements")) + (s == null ? 0L : s[2]);
+	}
+
+	public static long firstJoinMillis(UUID id) { return total(pkey(id, "first_join")); }
+	public static long lastJoinMillis(UUID id) { return total(pkey(id, "last_join")); }
 	public static long totalJoins() { return total("total_joins"); }
 	public static long totalAdvancements() { return total("total_advancements"); }
 	public static long worldPlaced(String dim) { return total("world_" + dim + "_blocks_placed"); }
