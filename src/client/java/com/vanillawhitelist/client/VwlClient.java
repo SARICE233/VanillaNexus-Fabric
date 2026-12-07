@@ -1,6 +1,7 @@
 package com.vanillawhitelist.client;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.vanillawhitelist.net.UiActionPayload;
 import com.vanillawhitelist.net.UiOpenPayload;
 import net.fabricmc.api.ClientModInitializer;
@@ -13,7 +14,14 @@ public final class VwlClient implements ClientModInitializer {
     public void onInitializeClient() {
         ClientPlayNetworking.registerGlobalReceiver(UiOpenPayload.TYPE, (payload, context) ->
                 context.client().execute(() -> {
-                    if (context.client().screen instanceof TitleScreen screen) {
+                    String kind = kindOf(payload.json());
+                    if ("guild".equals(kind)) {
+                        if (context.client().screen instanceof GuildScreen screen) {
+                            screen.update(payload.json());
+                        } else {
+                            context.client().setScreen(new GuildScreen(payload.json()));
+                        }
+                    } else if (context.client().screen instanceof TitleScreen screen) {
                         screen.update(payload.json());
                     } else {
                         context.client().setScreen(new TitleScreen(payload.json()));
@@ -25,5 +33,14 @@ public final class VwlClient implements ClientModInitializer {
             hello.addProperty("action", "hello");
             ClientPlayNetworking.send(new UiActionPayload(hello.toString()));
         });
+    }
+
+    private static String kindOf(String json) {
+        try {
+            JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+            return root.has("kind") ? root.get("kind").getAsString() : "titles";
+        } catch (RuntimeException e) {
+            return "titles";
+        }
     }
 }

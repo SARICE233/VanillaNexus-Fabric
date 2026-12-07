@@ -59,7 +59,9 @@ Tab 列表**保留显示**假人条目；头部"在线人数"的口径由 TabInf
   （金锭 9999）、我有炼铜癖！（铜锭 9999）、下界统御（下界合金碎片 999，故障风格）。
 - **成就商店**：初出茅庐(10)/探险家(50)/成就猎人(100)，按可见成就数自动解锁，GUI 可兑换。
 - **随机佩戴**：`/playertitle random` 从已解锁且启用的称号里随机选一个。
-- **组织/公会**：`/playertitle guild <create|invite|join|leave|kick|promote|demote|transfer|info|top|contribute|chat|bank|buff>`；
+- **组织/公会**：`/playertitle guild <create|invite|join|leave|kick|promote|demote|transfer|info|top|gui|task|contribute|chat|bank|buff>`；
+  `gui` 打开双版公会界面(经验条/成员贡献/银行占用/buff 阈值)；银行页可直接存入主手或取出 64 个；
+  每日捐献 64 个物品可领取 500 公会经验 + 50 贡献。
   公会等级按累计贡献提升，2/3/5 级解锁速度/急迫/抗性 buff；公会银行支持存取。
 - **控制台特权**（仅控制台）：`/playertitle lock fuzhu <玩家>`、`lock pain <玩家>`、`lock remove <玩家>`。
   被锁玩家获得附魔木棍：腐竹双击左键传送目标回出生点、左键生物抹除；疼痛右键施加

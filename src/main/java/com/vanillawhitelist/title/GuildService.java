@@ -32,6 +32,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -68,6 +69,21 @@ public final class GuildService {
     /** 成员：公会 / 玩家 / 名称 / 职位 / 贡献 / 加入时间。 */
     public record GuildMember(long guildId, String playerUuid, String playerName, String rank,
                               long contribution, long joinedAt) {
+    }
+
+    public static final int TASK_TARGET = 64;
+    public static final int TASK_REWARD_XP = 500;
+    public static final int TASK_REWARD_CONTRIBUTION = 50;
+    public static final long LEVEL_EXP = 5000L;
+    public static final int MAX_LEVEL = 10;
+
+    /** 等级公式（与数据库内 level 字段一致）。 */
+    public static int levelFor(long experience) {
+        return (int) Math.min((long) MAX_LEVEL, 1L + Math.max(0L, experience) / LEVEL_EXP);
+    }
+
+    /** 每日公会捐献任务。 */
+    public record Task(int progress, int target, boolean claimed, String day) {
     }
 
     private GuildService() {
@@ -156,6 +172,125 @@ public final class GuildService {
         if (member != null) guildOf(member.guildId());
     }
 
+    // ---------------------------------------------------------------- 只读快照（GUI 用）
+
+    public static GuildMember memberOfPlayer(UUID uuid) {
+        return memberOf(uuid);
+    }
+
+    public static Guild guildOfPlayer(UUID uuid) {
+        GuildMember member = memberOf(uuid);
+        return member == null ? null : guildOf(member.guildId());
+    }
+
+    public static List<GuildMember> membersOf(long guildId) {
+        Store s = store;
+        return s == null ? List.of() : s.members(guildId);
+    }
+
+    public static Map<String, Long> bankOf(long guildId) {
+        Store s = store;
+        return s == null ? Map.of() : s.bank(guildId);
+    }
+
+    public static Task taskOf(long guildId, UUID uuid) {
+        Store s = store;
+        if (s == null || uuid == null) return new Task(0, TASK_TARGET, false, today());
+        return s.task(guildId, uuid.toString(), today());
+    }
+
+    public static String rankLabel(String rank) {
+        return switch (rank == null ? "" : rank) {
+            case RANK_LEADER -> "会长";
+            case RANK_OFFICER -> "副会长";
+            case RANK_MEMBER -> "成员";
+            default -> rank;
+        };
+    }
+
+    private static Component itemComponent(String itemId) {
+        Identifier id = Identifier.tryParse(itemId == null ? "" : itemId);
+        Item item = id == null ? null : BuiltInRegistries.ITEM.getValue(id);
+        if (item == null || item == Items.AIR) return Component.literal(itemId == null ? "?" : itemId);
+        return Component.translatable(item.getDescriptionId());
+    }
+
+    private static String today() {
+        return LocalDate.now().toString();
+    }
+
+    /** 领取每日任务奖励；返回给玩家看的结果。 */
+    public static String claimTask(ServerPlayer player) {
+        if (player == null) return "玩家无效";
+        GuildMember member = memberOf(player.getUUID());
+        if (member == null) return "你还没有加入公会";
+        Guild guild = guildOf(member.guildId());
+        Store s = store;
+        if (guild == null || s == null) return "公会存储不可用";
+        Task task = s.task(guild.id(), member.playerUuid(), today());
+        if (task.claimed()) return "今日任务奖励已领取";
+        if (task.progress() < task.target()) {
+            return "今日捐献进度 " + task.progress() + " / " + task.target();
+        }
+        if (!s.markTaskClaimed(guild.id(), member.playerUuid(), today(), task.target())) {
+            return "领取失败，请稍后再试";
+        }
+        Guild updated = s.addExperienceAndContribution(guild.id(), member.playerUuid(),
+                TASK_REWARD_XP, TASK_REWARD_CONTRIBUTION);
+        if (updated != null) {
+            GUILD_CACHE.put(guild.id(), updated);
+            if (updated.level() > guild.level()) {
+                broadcast(guild.id(), Component.literal("[公会] 公会升级到 " + updated.level()
+                        + " 级，解锁新的公会 buff！").withStyle(ChatFormatting.LIGHT_PURPLE));
+            }
+        }
+        return "任务完成：+" + TASK_REWARD_XP + " 公会经验，+" + TASK_REWARD_CONTRIBUTION + " 贡献";
+    }
+
+    /** GUI 动作：把主手物品存入公会银行。 */
+    public static String depositHand(ServerPlayer player) {
+        if (player == null) return "玩家无效";
+        GuildMember member = memberOf(player.getUUID());
+        if (member == null) return "你还没有加入公会";
+        Guild guild = guildOf(member.guildId());
+        Store s = store;
+        if (guild == null || s == null) return "公会存储不可用";
+        ItemStack hand = player.getMainHandItem();
+        if (hand.isEmpty()) return "请把要存入的物品拿在主手";
+        int count = hand.getCount();
+        if (s.bankTotal(guild.id()) + count > guild.bankRows() * 9 * 64) {
+            return "公会银行容量不足";
+        }
+        s.addBank(guild.id(), BuiltInRegistries.ITEM.getKey(hand.getItem()).toString(), count);
+        hand.setCount(0);
+        return "已存入 " + count + " 个物品";
+    }
+
+    /** GUI 动作：从公会银行取出一组物品（默认 64 个）。 */
+    public static String withdrawItem(ServerPlayer player, String itemId, int amount) {
+        if (player == null) return "玩家无效";
+        GuildMember member = memberOf(player.getUUID());
+        if (member == null) return "你还没有加入公会";
+        if (RANK_MEMBER.equals(member.rank())) return "只有会长/副会长可以取出银行物品";
+        Store s = store;
+        if (s == null) return "公会存储不可用";
+        Identifier id = Identifier.tryParse(itemId == null ? "" : itemId);
+        Item item = id == null ? null : BuiltInRegistries.ITEM.getValue(id);
+        if (item == null || item == Items.AIR) return "未知物品";
+        int take = Math.max(1, Math.min(amount, 64 * 9));
+        if (!s.takeBank(member.guildId(), itemId, take)) return "银行里没有足够的物品";
+        int remaining = take;
+        while (remaining > 0) {
+            int n = Math.min(64, remaining);
+            ItemStack stack = new ItemStack(item, n);
+            if (!player.getInventory().add(stack)) {
+                player.drop(stack, false);
+            }
+            remaining -= n;
+        }
+        return "已取出 " + take + " 个物品";
+    }
+
     // ---------------------------------------------------------------- 命令树
 
     private static LiteralArgumentBuilder<CommandSourceStack> buildTree(String name) {
@@ -187,6 +322,10 @@ public final class GuildService {
                                 .executes(GuildService::transfer)))
                 .then(Commands.literal("info").executes(GuildService::info))
                 .then(Commands.literal("top").executes(GuildService::top))
+                .then(Commands.literal("gui").executes(GuildService::gui))
+                .then(Commands.literal("task")
+                        .executes(GuildService::taskInfo)
+                        .then(Commands.literal("claim").executes(GuildService::taskClaim)))
                 .then(Commands.literal("contribute").executes(GuildService::contribute))
                 .then(Commands.literal("chat")
                         .then(Commands.argument("message", StringArgumentType.greedyString())
@@ -428,6 +567,39 @@ public final class GuildService {
         return 1;
     }
 
+    private static int gui(CommandContext<CommandSourceStack> ctx) {
+        ServerPlayer player = player(ctx.getSource());
+        if (player == null) return fail(ctx, "该命令只能由玩家执行");
+        if (com.vanillawhitelist.ClientUi.openGuild(player)) return 1;
+        if (GuildGui.open(player)) return 1;
+        return fail(ctx, "公会 GUI 不可用");
+    }
+
+    private static int taskInfo(CommandContext<CommandSourceStack> ctx) {
+        ServerPlayer player = player(ctx.getSource());
+        if (player == null) return fail(ctx, "该命令只能由玩家执行");
+        GuildMember member = memberOf(player.getUUID());
+        if (member == null) return fail(ctx, "你还没有加入公会");
+        Task task = taskOf(member.guildId(), player.getUUID());
+        ctx.getSource().sendSuccess(() -> Component.literal(
+                "[公会] 今日捐献任务: " + task.progress() + " / " + task.target()
+                        + (task.claimed() ? "（已领取）" : (task.progress() >= task.target() ? "（可领取）" : "")))
+                .withStyle(ChatFormatting.GOLD), false);
+        return 1;
+    }
+
+    private static int taskClaim(CommandContext<CommandSourceStack> ctx) {
+        ServerPlayer player = player(ctx.getSource());
+        if (player == null) return fail(ctx, "该命令只能由玩家执行");
+        String result = claimTask(player);
+        if (result.startsWith("任务完成")) {
+            ctx.getSource().sendSuccess(() -> Component.literal("[公会] " + result).withStyle(ChatFormatting.GREEN), false);
+            return 1;
+        }
+        ctx.getSource().sendFailure(Component.literal("[公会] " + result));
+        return 0;
+    }
+
     private static int contribute(CommandContext<CommandSourceStack> ctx) {
         ServerPlayer player = player(ctx.getSource());
         if (player == null) return fail(ctx, "该命令只能由玩家执行");
@@ -446,6 +618,12 @@ public final class GuildService {
         if (used + count > capacity) return fail(ctx, "公会银行容量不足");
         s.addBank(guild.id(), itemId, count);
         hand.setCount(0);
+        s.addTaskProgress(guild.id(), member.playerUuid(), today(), count, TASK_TARGET);
+        Task task = s.task(guild.id(), member.playerUuid(), today());
+        if (task.progress() >= task.target() && !task.claimed()) {
+            player.sendSystemMessage(Component.literal("[公会] 今日捐献任务已完成，使用 /playertitle guild task claim 领取奖励")
+                    .withStyle(ChatFormatting.GOLD));
+        }
         Guild updated = s.addExperienceAndContribution(guild.id(), member.playerUuid(), count, count);
         if (updated != null) {
             GUILD_CACHE.put(guild.id(), updated);
@@ -454,7 +632,7 @@ public final class GuildService {
                         + " 级，解锁新的公会 buff！").withStyle(ChatFormatting.LIGHT_PURPLE));
             }
         }
-        ok(ctx, "已捐献 " + count + " 个 " + itemId + "，贡献 +" + count);
+        ok(ctx, "已捐献 " + count + " 个物品，贡献 +" + count);
         return 1;
     }
 
@@ -484,7 +662,7 @@ public final class GuildService {
                 "[公会] 银行 " + (guild == null ? 0 : guild.bankRows()) + " 行，共 "
                         + bank.size() + " 种物品").withStyle(ChatFormatting.GOLD), false);
         bank.forEach((item, amount) -> ctx.getSource().sendSuccess(
-                () -> Component.literal(" - " + item + " × " + amount), false));
+                () -> Component.literal(" - ").append(itemComponent(item)).append(" × " + amount), false));
         return 1;
     }
 
@@ -503,7 +681,7 @@ public final class GuildService {
         if (s.bankTotal(guild.id()) + count > guild.bankRows() * 9 * 64) return fail(ctx, "公会银行容量不足");
         s.addBank(guild.id(), itemId, count);
         hand.setCount(0);
-        ok(ctx, "已存入 " + count + " 个 " + itemId);
+        ok(ctx, "已存入 " + count + " 个物品");
         return 1;
     }
 
@@ -532,7 +710,7 @@ public final class GuildService {
                 }
                 remaining -= n;
             }
-            ok(ctx, "已从银行取出 " + amount + " 个 " + itemId);
+            ok(ctx, "已从银行取出 " + amount + " 个物品");
             return 1;
         }
         return fail(ctx, "银行里没有足够的 " + itemId);
@@ -607,14 +785,6 @@ public final class GuildService {
         return name != null && name.matches("[\\p{L}\\p{N}_]{2,16}");
     }
 
-    private static String rankLabel(String rank) {
-        return switch (rank == null ? "" : rank) {
-            case RANK_LEADER -> "会长";
-            case RANK_OFFICER -> "副会长";
-            case RANK_MEMBER -> "成员";
-            default -> rank;
-        };
-    }
 
     private static boolean validTag(String tag) {
         return tag != null && tag.matches("[\\p{L}\\p{N}_]{2,8}");
@@ -665,6 +835,10 @@ public final class GuildService {
                         st.executeUpdate("CREATE TABLE IF NOT EXISTS guild_invites ("
                                 + "guild_id INTEGER NOT NULL, player_uuid TEXT NOT NULL PRIMARY KEY,"
                                 + "invited_at INTEGER NOT NULL)");
+                        st.executeUpdate("CREATE TABLE IF NOT EXISTS guild_tasks ("
+                                + "guild_id INTEGER NOT NULL, player_uuid TEXT NOT NULL, day TEXT NOT NULL,"
+                                + "progress INTEGER NOT NULL DEFAULT 0, claimed INTEGER NOT NULL DEFAULT 0,"
+                                + "PRIMARY KEY (guild_id, player_uuid, day))");
                     }
                     return true;
                 } catch (Throwable t) {
@@ -799,6 +973,7 @@ public final class GuildService {
                 try (Statement st = conn.createStatement()) {
                     st.executeUpdate("DELETE FROM guild_bank WHERE guild_id = " + id);
                     st.executeUpdate("DELETE FROM guild_invites WHERE guild_id = " + id);
+                    st.executeUpdate("DELETE FROM guild_tasks WHERE guild_id = " + id);
                     st.executeUpdate("DELETE FROM guild_members WHERE guild_id = " + id);
                     st.executeUpdate("DELETE FROM guilds WHERE id = " + id);
                 } catch (Exception e) {
@@ -992,6 +1167,64 @@ public final class GuildService {
             return out;
         }
 
+        private Task task(long guildId, String uuid, String day) {
+            synchronized (lock) {
+                if (conn == null) return new Task(0, TASK_TARGET, false, day);
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT progress, claimed FROM guild_tasks WHERE guild_id = ? AND player_uuid = ? AND day = ?")) {
+                    ps.setLong(1, guildId);
+                    ps.setString(2, uuid);
+                    ps.setString(3, day);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            return new Task(rs.getInt(1), TASK_TARGET, rs.getInt(2) != 0, day);
+                        }
+                    }
+                } catch (Exception e) {
+                    LOGGER.debug("[guild] 读取任务失败: {}", e.toString());
+                }
+            }
+            return new Task(0, TASK_TARGET, false, day);
+        }
+
+        private void addTaskProgress(long guildId, String uuid, String day, int delta, int target) {
+            if (delta <= 0) return;
+            synchronized (lock) {
+                if (conn == null) return;
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO guild_tasks(guild_id, player_uuid, day, progress, claimed) VALUES(?, ?, ?, ?, 0)"
+                                + " ON CONFLICT(guild_id, player_uuid, day) DO UPDATE SET progress = MIN(?, progress + ?)")) {
+                    ps.setLong(1, guildId);
+                    ps.setString(2, uuid);
+                    ps.setString(3, day);
+                    ps.setInt(4, Math.min(target, delta));
+                    ps.setInt(5, target);
+                    ps.setInt(6, delta);
+                    ps.executeUpdate();
+                } catch (Exception e) {
+                    LOGGER.debug("[guild] 更新任务失败: {}", e.toString());
+                }
+            }
+        }
+
+        private boolean markTaskClaimed(long guildId, String uuid, String day, int target) {
+            synchronized (lock) {
+                if (conn == null) return false;
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE guild_tasks SET claimed = 1 WHERE guild_id = ? AND player_uuid = ?"
+                                + " AND day = ? AND claimed = 0 AND progress >= ?")) {
+                    ps.setLong(1, guildId);
+                    ps.setString(2, uuid);
+                    ps.setString(3, day);
+                    ps.setInt(4, target);
+                    return ps.executeUpdate() > 0;
+                } catch (Exception e) {
+                    LOGGER.debug("[guild] 领取任务失败: {}", e.toString());
+                    return false;
+                }
+            }
+        }
+
         private Guild addExperienceAndContribution(long guildId, String uuid, long exp, long contribution) {
             synchronized (lock) {
                 if (conn == null) return null;
@@ -1032,7 +1265,7 @@ public final class GuildService {
         }
 
         private static int levelFor(long experience) {
-            return (int) Math.min(10L, 1L + Math.max(0L, experience) / 5000L);
+            return GuildService.levelFor(experience);
         }
 
         private static int bankRowsFor(int level) {
